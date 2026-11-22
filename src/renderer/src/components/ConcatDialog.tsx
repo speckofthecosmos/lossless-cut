@@ -191,9 +191,11 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
     if (!reencodePlan.reencodeAll) {
       const loopCount = reencodePlan.loopReencodePaths.length;
       const mismatchCount = reencodePlan.reencodePaths.length - loopCount;
+      const trimCount = Object.keys(reencodePlan.endTrims).length;
       return [
         ...(mismatchCount > 0 ? [t('{{reencodeCount}} of {{fileCount}} files don\'t match the most common format and will be re-encoded to match it.', { reencodeCount: mismatchCount, fileCount })] : []),
-        ...(loopCount > 0 ? [t('{{loopCount}} of {{fileCount}} files will be re-encoded to cut out their repeated loop exactly.', { loopCount, fileCount })] : []),
+        ...(loopCount > 0 ? [t('{{loopCount}} of {{fileCount}} files will be re-encoded to cut out their repeated loop exactly (its beginning has to be moved to the front, or the file has B-frames).', { loopCount, fileCount })] : []),
+        ...(trimCount > 0 ? [t('{{trimCount}} of {{fileCount}} files have a repeated loop at the end, which will be cut off without re-encoding.', { trimCount, fileCount })] : []),
         t('The other files are copied without re-encoding. The audio is re-encoded once for the whole merged file.'),
         ...(reencodePlan.reencodePaths.length > 0 ? [notLossless] : []),
         firstTracksOnly,
@@ -442,7 +444,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
                   <Checkbox checked={reencodeOnMismatch} onCheckedChange={(checked) => setReencodeOnMismatch(checked === true)} label={`${t('Re-encode files that don\'t match?')} - ${t('If the files have different codecs or codec parameters (resolution, frame rate etc.), re-encode the files that don\'t match the most common format instead of merging them losslessly. This is slower and not lossless. If all files match, they are merged losslessly.')}`} />
 
-                  <Checkbox checked={removeLoops} onCheckedChange={(checked) => setRemoveLoops(checked === true)} label={`${t('Remove repeated loops?')} - ${t('For clips that play the same loop two or three times (e.g. saved from social media apps): merge only one pass of each loop. Clips up to {{seconds}} seconds are checked. Files with a loop are re-encoded to cut it exactly.', { seconds: maxLoopDetectDuration })}`} />
+                  <Checkbox checked={removeLoops} onCheckedChange={(checked) => setRemoveLoops(checked === true)} label={`${t('Remove repeated loops?')} - ${t('For clips that play the same loop two or three times (e.g. saved from social media apps): merge only one pass of each loop. Clips up to {{seconds}} seconds are checked. A loop at the end of a file is cut off without re-encoding when possible; otherwise the file is re-encoded to cut it exactly.', { seconds: maxLoopDetectDuration })}`} />
 
                   <Checkbox checked={preserveMetadataOnMerge} onCheckedChange={(checked) => setPreserveMetadataOnMerge(checked === true)} label={t('Preserve original metadata when merging? (slow)')} />
 

@@ -43,7 +43,7 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 - Lossless merge/concatenation of files with identical codec parameters (for example from the same camera)
 - Checks that the files are compatible before merging (codec parameters, rotation, missing tracks and frames hidden by an edit list), compared with the most common format among the files
 - Optionally re-encode the files that don't match the others (different codecs, resolution, frame rate, rotation etc.), for example clips from different phones and cameras. With H.264 in MP4/MOV only the odd files are re-encoded and the rest are copied without re-encoding; otherwise all files are re-encoded. When all files match, they are merged losslessly
-- Optionally remove repeated loops when merging: clips (up to 60 seconds) that play the same loop two or three times, for example saved from social media apps, are merged with only one pass, cut exactly (with H.264 in MP4/MOV only the files with a loop are re-encoded)
+- Optionally remove repeated loops when merging: clips (up to 60 seconds) that play the same loop two or three times, for example saved from social media apps, are merged with only one pass. A loop at the end of a file without B-frames is cut off without re-encoding; other loops (and, with H.264 in MP4/MOV, only those files) are re-encoded to cut them exactly
 - Optionally create chapters from the merged files
 
 ## Tracks

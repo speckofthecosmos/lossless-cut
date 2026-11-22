@@ -139,7 +139,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
 
   const getOutputPlaybackRateArgs = useCallback(() => (outputPlaybackRate !== 1 ? ['-itsscale', String(1 / outputPlaybackRate)] : []), [outputPlaybackRate]);
 
-  const concatFiles = useCallback(async ({ paths, outDir, outPath, metadataFromPath, includeAllStreams, streams, outFormat, ffmpegExperimental, onProgress = () => undefined, preserveMovData, movFastStart, chapters, preserveMetadataOnMerge, videoTimebase, mapStreamsArgs: customMapStreamsArgs }: {
+  const concatFiles = useCallback(async ({ paths, outDir, outPath, metadataFromPath, includeAllStreams, streams, outFormat, ffmpegExperimental, onProgress = () => undefined, preserveMovData, movFastStart, chapters, preserveMetadataOnMerge, videoTimebase, mapStreamsArgs: customMapStreamsArgs, outpoints }: {
     paths: string[],
     outDir: string | undefined,
     outPath: string,
@@ -156,12 +156,14 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     videoTimebase?: number | undefined,
     /** Used instead of mapping (and copying) the streams of `streams` */
     mapStreamsArgs?: string[] | undefined,
+    /** Per path: stop reading the file here (seconds, concat demuxer `outpoint`) */
+    outpoints?: (number | undefined)[] | undefined,
   }) => {
     if (await shouldSkipExistingFile(outPath)) return { haveExcludedStreams: false };
 
     console.log('Merging files', { paths }, 'to', outPath);
 
-    const durations = await pMap(paths, async (path) => (await getDuration(path)) ?? 0, { concurrency: 1 });
+    const durations = await pMap(paths, async (path, i) => Math.min((await getDuration(path)) ?? 0, outpoints?.[i] ?? Infinity), { concurrency: 1 });
     const totalDuration = sum(durations);
 
     let chaptersPath: string | undefined;
@@ -246,7 +248,10 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       // https://superuser.com/questions/787064/filename-quoting-in-ffmpeg-concat
       // Must add "file:" or we get "Impossible to open 'pipe:xyz.mp4'" on newer ffmpeg versions
       // https://superuser.com/questions/718027/ffmpeg-concat-doesnt-work-with-absolute-path
-      const concatTxt = paths.map((file) => `file 'file:${resolve(file).replaceAll('\'', String.raw`'\''`)}'`).join('\n');
+      const concatTxt = paths.map((file, i) => [
+        `file 'file:${resolve(file).replaceAll('\'', String.raw`'\''`)}'`,
+        ...(outpoints?.[i] != null ? [`outpoint ${formatFfmpegNumber(outpoints[i])}`] : []),
+      ].join('\n')).join('\n');
 
       const ffmpegCommandLine = getFfCommandLine('ffmpeg', ffmpegArgs);
 
@@ -291,10 +296,12 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     });
     console.log('Re-encoding before merging', plan);
 
-    // one input per part to merge: a file with kept ranges (e.g. without its repeated loop) is merged as those parts
+    // one input per part to merge: a file with kept ranges (e.g. without its repeated loop) is merged as those parts,
+    // unless only its end is cut off, without re-encoding (outpoint)
+    const endTrims = plan.reencodeAll ? {} : plan.endTrims;
     const inputs = files.flatMap((file) => {
       const input = getConcatInput(file);
-      return file.keepRanges != null ? file.keepRanges.map((trim) => ({ ...input, trim })) : [input];
+      return file.keepRanges != null && endTrims[file.path] == null ? file.keepRanges.map((trim) => ({ ...input, trim })) : [input];
     });
 
     // choose the video encoder the same way as smart cut does: same codec as the source (the reference file), or the lossy mode encoder
@@ -351,6 +358,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       await concatFiles({
         ...rest,
         paths: inputs.map((input, i) => reencodedPathByIndex.get(i) ?? input.path),
+        outpoints: inputs.map((input, i) => (reencodedPathByIndex.has(i) ? undefined : endTrims[input.path])),
         outDir,
         outPath,
         metadataFromPath: firstFile.path,

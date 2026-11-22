@@ -1,7 +1,7 @@
 import { test, expect, describe } from 'vitest';
 
 import type { ConcatInput } from './concat';
-import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment, getStreamRotation, hasHiddenFrames } from './concat';
+import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment, getLosslessEndTrim, getStreamRotation, hasHiddenFrames } from './concat';
 import type { FFprobeStream } from '../../../common/ffprobe';
 
 
@@ -236,11 +236,29 @@ describe('getConcatReencodePlan', () => {
     });
   });
 
-  test('files with a repeated loop are re-encoded', () => {
-    const loopFiles = [file('a', [h264, aac]), file('loop', [h264, aac]), file('c', [h264, aac])];
-    expect(getConcatReencodePlan({ files: loopFiles, problems: {}, referenceIndex: 0, outFormat: 'mp4', lossyMode: false, keepRangesByPath: { loop: [{ start: 0, end: 2 }] } })).toMatchObject({
-      reencodeAll: false, reencodePaths: ['loop'], loopReencodePaths: ['loop'], endTrims: {},
+  test('files with a repeated loop: an end cut without B-frames is copied, others are re-encoded', () => {
+    const noB = { ...h264, has_b_frames: 0, avg_frame_rate: '30/1' } as FFprobeStream;
+    const loopFiles = [file('a', [noB, aac]), file('tail', [noB, aac]), file('midloop', [noB, aac]), file('bframes', [{ ...noB, has_b_frames: 2 }, aac]), file('odd', [{ ...noB, width: 640 }, aac])];
+    const keepRangesByPath = { tail: [{ start: 0, end: 2.1 }], midloop: [{ start: 2, end: 3 }, { start: 0, end: 2 }], bframes: [{ start: 0, end: 2 }], odd: [{ start: 0, end: 2 }] };
+    expect(getConcatReencodePlan({ files: loopFiles, problems: getConcatProblems(loopFiles, 0), referenceIndex: 0, outFormat: 'mp4', lossyMode: false, keepRangesByPath })).toMatchObject({
+      reencodeAll: false,
+      // odd doesn't match: re-encoded anyway (with its kept range)
+      reencodePaths: ['midloop', 'bframes', 'odd'],
+      loopReencodePaths: ['midloop', 'bframes'],
+      endTrims: { tail: 2.1 - 0.000001 },
     });
+  });
+
+  test('getLosslessEndTrim', () => {
+    const noB = { ...h264, has_b_frames: 0, avg_frame_rate: '30/1' } as FFprobeStream;
+    expect(getLosslessEndTrim([noB, aac], [{ start: 0, end: 3 }])).toBe(3 - 0.000001);
+    expect(getLosslessEndTrim([noB, aac], [{ start: 1, end: 3 }])).toBeUndefined();
+    expect(getLosslessEndTrim([noB, aac], [{ start: 0, end: 1 }, { start: 2, end: 3 }])).toBeUndefined();
+    expect(getLosslessEndTrim([{ ...noB, has_b_frames: 2 }, aac], [{ start: 0, end: 3 }])).toBeUndefined();
+    // variable frame rate
+    expect(getLosslessEndTrim([{ ...noB, avg_frame_rate: '2997/100' }, aac], [{ start: 0, end: 3 }])).toBeUndefined();
+    expect(getLosslessEndTrim([{ ...noB, r_frame_rate: '120/1', avg_frame_rate: '120/1' }, aac], [{ start: 0, end: 3 }])).toBeUndefined();
+    expect(getLosslessEndTrim([aac], [{ start: 0, end: 3 }])).toBeUndefined();
   });
 
   test('falls back to re-encoding all files', () => {
@@ -266,7 +284,7 @@ describe('getConcatReencodePlan', () => {
 
   test('getConcatReencodeOutputArgs options', () => {
     const target = { video: { width: 2, height: 2, frameRate: '30', pixFmt: 'yuv420p', codec: 'hevc' }, audio: { sampleRate: 48000, channelLayout: 'stereo', codec: 'aac' } };
-    expect(getConcatReencodeOutputArgs(target, { resyncAudio: true, outFormat: 'mp4' })).toStrictEqual(['-map', '0:v:0', '-c:v', 'copy', '-tag:v', 'hvc1', '-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0', '-c:a', 'aac']);
+    expect(getConcatReencodeOutputArgs(target, { resyncAudio: true, outFormat: 'mp4' })).toStrictEqual(['-map', '0:v:0', '-c:v', 'copy', '-tag:v', 'hvc1', '-map', '0:a:0', '-af', 'aresample=async=1:min_hard_comp=0.001:first_pts=0', '-c:a', 'aac']);
     expect(getConcatReencodeOutputArgs(target, { outFormat: 'matroska' })).toStrictEqual(['-map', '0:v:0', '-c:v', 'copy', '-map', '0:a:0', '-c:a', 'aac']);
   });
 });

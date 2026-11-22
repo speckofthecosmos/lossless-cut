@@ -333,13 +333,31 @@ const movencFormats = new Set(['mov', 'mp4']);
 /**
 Map/codec args for joining the intermediate files (concat demuxer is input 0): video is copied, audio is encoded once for the whole file.
 `resyncAudio`: place the audio by its timestamps (fill gaps, drop overlaps), needed when stream-copied files are joined, because each of their AAC tracks starts with encoder priming samples.
+Gaps and overlaps over 1 ms are corrected at once (min_hard_comp), not the default 100 ms: a file cut short with outpoint ends on a whole AAC frame, up to 21 ms into the next file's time.
 */
 export function getConcatReencodeOutputArgs(target: ConcatReencodeTarget, { resyncAudio = false, outFormat }: { resyncAudio?: boolean, outFormat?: string | undefined } = {}) {
   return [
     // Apple players only play HEVC in MP4/MOV with the hvc1 tag (ffmpeg's default is hev1)
     ...(target.video ? ['-map', '0:v:0', '-c:v', 'copy', ...(/hevc|265/.test(target.video.codec) && outFormat != null && movencFormats.has(outFormat) ? ['-tag:v', 'hvc1'] : [])] : []),
-    ...(target.audio ? ['-map', '0:a:0', ...(resyncAudio ? ['-af', 'aresample=async=1:first_pts=0'] : []), '-c:a', target.audio.codec, ...(target.audio.bitrate != null ? ['-b:a', String(target.audio.bitrate)] : [])] : []),
+    ...(target.audio ? ['-map', '0:a:0', ...(resyncAudio ? ['-af', 'aresample=async=1:min_hard_comp=0.001:first_pts=0'] : []), '-c:a', target.audio.codec, ...(target.audio.bitrate != null ? ['-b:a', String(target.audio.bitrate)] : [])] : []),
   ];
+}
+
+/**
+If only the end of the file is to be cut off (one kept range, from the start), it can be done without re-encoding, with the concat demuxer's
+outpoint: returns where to stop (seconds). That is frame-exact only for video without B-frames (with B-frames, frames after the cut are kept)
+and with a constant frame rate of at most 60 (the kept range is in whole frames of it).
+*/
+export function getLosslessEndTrim(streams: FFprobeStream[], keepRanges: { start: number, end: number }[]) {
+  const [range] = keepRanges;
+  const [videoStream] = getRealVideoStreams(streams);
+  if (keepRanges.length !== 1 || range?.start !== 0 || videoStream == null) return undefined;
+  const frameRate = parseRate(videoStream.avg_frame_rate);
+  // (loop detection reads at most 60 frames per second, so above that the range isn't on this file's frames)
+  if (videoStream.has_b_frames !== 0 || videoStream.r_frame_rate !== videoStream.avg_frame_rate || frameRate == null || frameRate > 60) return undefined;
+  // just before the first frame to drop, so that rounding to microseconds can't keep it. Not earlier: the concat demuxer
+  // starts the next file where this one stops (from the file's start time, which AAC priming can make negative)
+  return range.end - 0.000001;
 }
 
 const x264Profiles: Record<string, string> = {
@@ -401,10 +419,12 @@ export function getConcatReencodePlan({ files, problems, referenceIndex, outForm
 
   const endTrims: Record<string, number> = {};
   const loopReencodePaths: string[] = [];
-  files.forEach(([path]) => {
+  files.forEach(([path, { ffprobeMeta }]) => {
     const keepRanges = keepRangesByPath[path];
     if (keepRanges == null || problems[path] != null) return;
-    loopReencodePaths.push(path);
+    const endTrim = getLosslessEndTrim(ffprobeMeta.streams, keepRanges);
+    if (endTrim != null) endTrims[path] = endTrim;
+    else loopReencodePaths.push(path);
   });
 
   const profile = x264Profiles[videoStream.profile];
