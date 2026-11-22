@@ -504,19 +504,24 @@ export async function analyzeClip({ filePath, streamId, fps, duration, ffmpegHwa
   if (duration > maxLoopDetectDuration) {
     const head = await readThumbs(0, Math.min(1, duration));
     const tail = await readThumbs(Math.max(0, duration - 1), duration);
-    return { loopChecked: false, loopLength: undefined, keepRanges: undefined, thumbs: Buffer.concat([head, tail]) };
+    const ends = Buffer.concat([head, tail]);
+    return { loopChecked: false, loopLength: undefined, keepRanges: undefined, repeatStart: undefined, thumbs: ends, frames: ends, framesAreEnds: true };
   }
 
   const frames = await readThumbs(0, duration);
   const loop = findLoop(frames, fps);
-  if (loop == null) return { loopChecked: true, loopLength: undefined, keepRanges: undefined, thumbs: frames };
+  if (loop == null) return { loopChecked: true, loopLength: undefined, keepRanges: undefined, repeatStart: undefined, thumbs: frames, frames, framesAreEnds: false };
   // the frames as they will be played: the kept ranges in order
   const thumbs = Buffer.concat(loop.ranges.map(([start, end]) => frames.subarray(start * thumbPixels, end * thumbPixels)));
   return {
     loopChecked: true,
     loopLength: loop.periodFrames / fps,
     keepRanges: loop.ranges.map(([start, end]) => ({ start: start / fps, end: end / fps })),
+    // where the copies start: keeping everything before it keeps one pass and drops only the tail
+    repeatStart: loop.repeatStartsFrame / fps,
     thumbs,
+    frames,
+    framesAreEnds: false,
   };
 }
 

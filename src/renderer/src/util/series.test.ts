@@ -5,8 +5,8 @@ import type { FfconcatPart } from './ffconcat';
 
 const parts: FfconcatPart[] = [
   // a clip saved mid-loop: two re-encoded parts
-  { path: '/cache/0.mp4', duration: 1, source: { path: '/a.mp4', start: 1, end: 2, loopRemoved: true, how: 'reencode-loop' } },
-  { path: '/cache/1.mp4', duration: 1, source: { path: '/a.mp4', start: 0, end: 1, loopRemoved: true, how: 'reencode-loop' } },
+  { path: '/cache/0.mp4', duration: 1, source: { path: '/a.mp4', start: 1, end: 2, loopRemoved: true, how: 'reencode-cut' } },
+  { path: '/cache/1.mp4', duration: 1, source: { path: '/a.mp4', start: 0, end: 1, loopRemoved: true, how: 'reencode-cut' } },
   // copied, loop cut off its end
   { path: '/b.mp4', duration: 4, outpoint: 2, source: { path: '/b.mp4', start: 0, end: 2, loopRemoved: true, how: 'copy' } },
   // re-encoded to match
@@ -41,7 +41,7 @@ describe('group parts', () => {
   });
 
   test('summary counts clips, not parts', () => {
-    expect(summarizeGroup(parts)).toStrictEqual({ clips: 4, duration: 9, loopsRemoved: 2, reencodedMismatch: 1, reencodedLoop: 1, reencodedAll: 0, copied: 2 });
+    expect(summarizeGroup(parts)).toStrictEqual({ clips: 4, duration: 9, loopsRemoved: 2, reencodedMismatch: 1, reencodedCut: 1, reencodedAll: 0, stills: 0, copied: 2 });
   });
 
   test('describes problems', () => {

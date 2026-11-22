@@ -147,10 +147,10 @@ export function getConcatProblems(files: (readonly [string, { ffprobeMeta: { str
 
 /**
 One input of a re-encoded merge.
-`kind: 'media'` is an audio/video file. Other kinds (e.g. a still image held for `duration` seconds) can be added later.
+`kind: 'media'` is an audio/video file; `kind: 'still'` is a picture held for `duration` seconds (made into video, with silence).
 */
 export interface ConcatInput {
-  kind: 'media',
+  kind: 'media' | 'still',
   path: string,
   /** Seconds */
   duration: number,
@@ -339,6 +339,8 @@ export function getConcatReencodeInputArgs({ input, target, outPath, matchRefere
   return [
     '-hide_banner',
     ...(input.trim != null ? ['-ss', formatFfmpegNumber(input.trim.start), '-t', formatFfmpegNumber(input.trim.end - input.trim.start)] : []),
+    // a picture: repeat it for the whole duration
+    ...(input.kind === 'still' ? ['-loop', '1', '-framerate', target.video?.frameRate ?? '30', '-t', durationStr] : []),
     '-i', input.path,
     '-filter_complex', filters.join(';'),
     ...outputArgs,

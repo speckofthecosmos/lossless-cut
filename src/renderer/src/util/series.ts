@@ -81,8 +81,9 @@ export function summarizeGroup(parts: FfconcatPart[]) {
     duration: parts.reduce((sum, part) => sum + getPartLength(part), 0),
     loopsRemoved: all.filter((s) => s.loopRemoved).length,
     reencodedMismatch: all.filter((s) => s.reencoded.has('reencode-mismatch')).length,
-    reencodedLoop: all.filter((s) => !s.reencoded.has('reencode-mismatch') && s.reencoded.has('reencode-loop')).length,
+    reencodedCut: all.filter((s) => !s.reencoded.has('reencode-mismatch') && s.reencoded.has('reencode-cut')).length,
     reencodedAll: all.filter((s) => s.reencoded.has('reencode-all')).length,
+    stills: all.filter((s) => s.reencoded.has('reencode-still')).length,
     copied: all.filter((s) => s.reencoded.size === 0).length,
   };
 }

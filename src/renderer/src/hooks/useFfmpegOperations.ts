@@ -37,6 +37,8 @@ export interface ConcatPiece {
   outpoint?: number | undefined,
   /** Where the piece comes from originally (kept in the group file, for telling the user and for ungrouping) */
   source?: { path: string, start: number, end: number, loopRemoved: boolean } | undefined,
+  /** A picture held this many seconds (made into video) */
+  still?: number | undefined,
 }
 
 /** A file of a re-encoded merge */
@@ -409,13 +411,16 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     /** Re-encoded pieces from earlier calls, by what they were made from (so that e.g. reordering doesn't re-encode them again) */
     cache?: Map<string, string> | undefined,
   }) => {
-    const fileEntries = uniqBy(pieces, 'path').map((piece) => [piece.path, piece] as const);
+    // pictures are always made into video, so they don't decide the format
+    const fileEntries = uniqBy(pieces.filter((piece) => piece.still == null), 'path').map((piece) => [piece.path, piece] as const);
+    if (fileEntries.length === 0) throw new UserFacingError(i18n.t('At least one video is needed'));
     const referenceIndex = getListReferenceIndex(fileEntries);
     const problems = copyWhole ? {} : getConcatProblems(fileEntries, referenceIndex);
     const plan = getConcatReencodePlan({ files: fileEntries, problems, referenceIndex, outFormat: 'mp4', lossyMode: false });
     const referenceFile = fileEntries[referenceIndex]![1];
 
     const decisions = pieces.map((piece) => {
+      if (piece.still != null) return { how: 'reencode-still' as const, outpoint: undefined };
       const isWhole = piece.trim == null;
       const matches = !plan.reencodeAll && problems[piece.path] == null;
       if (isWhole && (copyWhole || matches)) return { how: 'copy' as const, outpoint: piece.outpoint };
@@ -423,7 +428,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
         const endTrim = getLosslessEndTrim(piece.ffprobeMeta.streams, [piece.trim!]);
         if (endTrim != null && (piece.outpoint == null || endTrim <= piece.outpoint)) return { how: 'copy' as const, outpoint: endTrim };
       }
-      let how: PartHow = 'reencode-loop';
+      let how: PartHow = 'reencode-cut';
       if (problems[piece.path] != null) how = 'reencode-mismatch';
       else if (plan.reencodeAll && isWhole) how = 'reencode-all';
       return { how, outpoint: undefined };
@@ -436,10 +441,12 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       const { videoCodec, videoBitrate } = await getCodecParams({ path: referenceFile.path, fileDuration: parseFfprobeDuration(referenceFile.ffprobeMeta.format.duration), streams: [videoStream] });
       videoEncoder = { codec: plan.reencodeAll ? videoCodec : 'libx264', bitrate: videoBitrate };
     }
-    const inputs = pieces.map((piece) => ({ ...getConcatInput(piece), trim: piece.trim }));
+    const inputs = pieces.map((piece) => (piece.still != null
+      ? { ...getConcatInput(piece), kind: 'still' as const, duration: piece.still, trim: undefined }
+      : { ...getConcatInput(piece), trim: piece.trim }));
     const target = getConcatReencodeTarget({ inputs: [getConcatInput(referenceFile), ...inputs], videoEncoder });
 
-    const getCacheKey = (i: number) => JSON.stringify({ path: inputs[i]!.path, trim: inputs[i]!.trim, target, matchReference: plan.reencodeAll ? undefined : plan.matchReference });
+    const getCacheKey = (i: number) => JSON.stringify({ path: inputs[i]!.path, trim: inputs[i]!.trim, still: pieces[i]!.still, target, matchReference: plan.reencodeAll ? undefined : plan.matchReference });
     const cachedPaths = new Map<number, string>();
     if (cache != null) {
       await pMap(decisions.flatMap((decision, i) => (decision.how !== 'copy' ? [i] : [])), async (i) => {

@@ -32,12 +32,13 @@ export type GroupSummary = ReturnType<typeof summarizeGroup>;
 export function describeGroup(summary: GroupSummary) {
   const lines = [i18n.t('{{count}} clips, {{duration}}, played one after the other.', { count: summary.clips, duration: formatDuration({ seconds: summary.duration, shorten: true }) })];
   if (summary.loopsRemoved > 0) lines.push(i18n.t('Repeated loop left out in {{count}} clips.', { count: summary.loopsRemoved }));
-  const reencoded = summary.reencodedMismatch + summary.reencodedLoop + summary.reencodedAll;
+  if (summary.stills > 0) lines.push(i18n.t('{{count}} photos, made into video.', { count: summary.stills }));
+  const reencoded = summary.reencodedMismatch + summary.reencodedCut + summary.reencodedAll; // (photos are counted on their own)
   if (reencoded === 0) lines.push(i18n.t('Nothing was re-encoded.'));
   else {
     const reasons = [
       ...(summary.reencodedMismatch > 0 ? [i18n.t('{{count}} to match the others', { count: summary.reencodedMismatch })] : []),
-      ...(summary.reencodedLoop > 0 ? [i18n.t('{{count}} to cut the loop out exactly', { count: summary.reencodedLoop })] : []),
+      ...(summary.reencodedCut > 0 ? [i18n.t('{{count}} to cut them exactly between keyframes', { count: summary.reencodedCut })] : []),
       ...(summary.reencodedAll > 0 ? [i18n.t('{{count}} because files of this format can only be joined by re-encoding them all', { count: summary.reencodedAll })] : []),
     ];
     lines.push(i18n.t('Re-encoded: {{reasons}}. Copied without re-encoding: {{copied}}. The original files are not changed.', { reasons: reasons.join(', '), copied: summary.copied }));

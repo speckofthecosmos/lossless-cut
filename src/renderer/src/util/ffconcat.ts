@@ -4,7 +4,7 @@
 import { formatFfmpegNumber } from '../../../common/util';
 
 /** How a part of a group came from its source file */
-export type PartHow = 'copy' | 'reencode-loop' | 'reencode-mismatch' | 'reencode-all';
+export type PartHow = 'copy' | 'reencode-cut' | 'reencode-mismatch' | 'reencode-all' | 'reencode-still';
 
 export interface PartSource {
   /** The original file */
@@ -14,7 +14,7 @@ export interface PartSource {
   end: number,
   /** Whether a repeated loop of the original file was left out */
   loopRemoved: boolean,
-  /** copied without re-encoding (possibly cut short), or re-encoded: to cut a loop exactly, to match the other files, or because files of this format can only be joined by re-encoding them all */
+  /** copied without re-encoding (possibly cut short at the end), or re-encoded: to cut it exactly between keyframes, to match the other files, because files of this format can only be joined by re-encoding them all, or a picture made into video */
   how: PartHow,
 }
 
@@ -61,7 +61,7 @@ function parseNumber(str: string | undefined) {
 
 // Our own groups say where each part comes from (a comment line before the part)
 const partKeyword = '#llc-part';
-const partHows = new Set<string>(['copy', 'reencode-loop', 'reencode-mismatch', 'reencode-all']);
+const partHows = new Set<string>(['copy', 'reencode-cut', 'reencode-mismatch', 'reencode-all', 'reencode-still']);
 
 function parsePartSource(path: string, [start, end, loopRemoved, how]: string[]): PartSource | undefined {
   const startNum = parseNumber(start);
@@ -94,6 +94,18 @@ const cacheKeyword = '#llc-cache';
 
 // The batch file list as a whole (the edit) is stored like a group, marked as such
 const listKeyword = '#llc-list';
+
+// The edit itself (items, pieces, photos, groups) as JSON, so that the list file is also the saved project
+const editKeyword = '#llc-edit';
+
+/** The edit saved in a list file (JSON, see engine/editModel), if any */
+export function parseFfconcatEdit(text: string) {
+  for (const line of text.split(/\r?\n/)) {
+    const [keyword, arg] = tokenize(line);
+    if (keyword === editKeyword && arg != null) return arg;
+  }
+  return undefined;
+}
 
 /** Whether the file is the batch file list as a whole */
 export const isFfconcatList = (text: string) => text.split(/\r?\n/).some((line) => tokenize(line)[0] === listKeyword);
@@ -137,10 +149,11 @@ export function formatFfconcatPart({ path, duration, inpoint, outpoint, source }
 }
 
 /** A group's ffconcat script: the files to play in order (absolute paths), and the batch list items it was made from */
-export function formatFfconcat({ parts, items, cacheDir, isList = false }: { parts: FfconcatPart[], items: string[], cacheDir?: string | undefined, isList?: boolean }) {
+export function formatFfconcat({ parts, items, cacheDir, isList = false, edit }: { parts: FfconcatPart[], items: string[], cacheDir?: string | undefined, isList?: boolean, edit?: string | undefined }) {
   return [
     'ffconcat version 1.0',
     ...(isList ? [listKeyword] : []),
+    ...(edit != null ? [`${editKeyword} ${quote(edit)}`] : []),
     ...items.map((item) => `${itemKeyword} ${quote(item)}`),
     ...(cacheDir != null ? [`${cacheKeyword} ${quote(cacheDir)}`] : []),
     ...parts.map((part) => formatFfconcatPart(part)),

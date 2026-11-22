@@ -26,6 +26,11 @@ export interface ClipAnalysis {
   keepRanges: { start: number, end: number }[] | undefined,
   /** Thumbnails of the kept frames (see analyzeClip), for putting the clips in order. Empty without video */
   thumbs: Uint8Array,
+  /** Thumbnails of all frames (for a clip longer than the loop search limit: only its first and last second) */
+  frames: Uint8Array,
+  framesAreEnds: boolean,
+  /** Where the copies of a repeated loop start (seconds) */
+  repeatStart: number | undefined,
 }
 
 // Checking a clip decodes all of it (tiny), so don't hog the CPU, and leave room for the thumbnails
@@ -35,11 +40,11 @@ async function analyze(path: string, ffmpegHwaccel: FfmpegHwAccel): Promise<Clip
   const ffprobeMeta = await readFileFfprobeMeta(path);
   const duration = parseFfprobeDuration(ffprobeMeta.format.duration) ?? 0;
   const [videoStream] = getRealVideoStreams(ffprobeMeta.streams);
-  if (videoStream == null || !(duration > 0)) return { ffprobeMeta, duration, fps: 30, loopChecked: false, loopLength: undefined, keepRanges: undefined, thumbs: new Uint8Array() };
+  if (videoStream == null || !(duration > 0)) return { ffprobeMeta, duration, fps: 30, loopChecked: false, loopLength: undefined, keepRanges: undefined, thumbs: new Uint8Array(), frames: new Uint8Array(), framesAreEnds: false, repeatStart: undefined };
   // (loop detection reads at most 60 frames per second)
   const fps = Math.min(getStreamFps(videoStream) ?? 30, 60);
   const result: Omit<ClipAnalysis, 'ffprobeMeta' | 'duration' | 'fps'> = await analyzeClip({ filePath: path, streamId: videoStream.index, fps, duration, ffmpegHwaccel });
-  return { ffprobeMeta, duration, fps, ...result, thumbs: new Uint8Array(result.thumbs) };
+  return { ffprobeMeta, duration, fps, ...result, thumbs: new Uint8Array(result.thumbs), frames: new Uint8Array(result.frames) };
 }
 
 /**
