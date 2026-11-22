@@ -44,7 +44,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
   paths: string[],
   mergedFileTemplate: string,
   generateMergedFileNames: GenerateMergedOutFileNames,
-  onConcat: (a: { paths: string[], includeAllStreams: boolean, streams: FFprobeStream[], fileFormat: string, clearBatchFilesAfterConcat: boolean, generatedFileNames: GeneratedOutFileNames }) => Promise<void>,
+  onConcat: (a: { paths: string[], includeAllStreams: boolean, streams: FFprobeStream[], fileFormat: string, clearBatchFilesAfterConcat: boolean, generatedFileNames: GeneratedOutFileNames, reencodeFiles: { path: string, ffprobeMeta: FileFfprobeMeta }[] | undefined }) => Promise<void>,
   alwaysConcatMultipleFiles: boolean,
   setAlwaysConcatMultipleFiles: (a: boolean) => void,
   fileFormat: string | undefined,
@@ -62,6 +62,9 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
   const [allFilesMeta, setAllFilesMeta] = useState<Record<string, { ffprobeMeta: FileFfprobeMeta, stats: FileStats }>>({});
   const [clearBatchFilesAfterConcat, setClearBatchFilesAfterConcat] = useState(false);
   const [enableReadFileMeta, setEnableReadFileMeta] = useState(simpleMode);
+  const [reencodeOnMismatch, setReencodeOnMismatch] = useState(false);
+  // to know whether we need to re-encode, all files must be checked
+  const checkCompatibility = enableReadFileMeta || reencodeOnMismatch;
   const [uniqueSuffix, setUniqueSuffix] = useState(() => Date.now());
 
   const firstPath = useMemo(() => paths[0], [paths]);
@@ -124,6 +127,12 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
   const problemsByFile = useMemo(() => (matchingFilesMeta ? getConcatProblems(matchingFilesMeta) : {}), [matchingFilesMeta]);
 
+  const reencodeFiles = useMemo(() => (
+    reencodeOnMismatch && matchingFilesMeta != null && Object.values(problemsByFile).length > 0
+      ? matchingFilesMeta.map(([path, { ffprobeMeta }]) => ({ path, ffprobeMeta }))
+      : undefined
+  ), [matchingFilesMeta, problemsByFile, reencodeOnMismatch]);
+
   useEffect(() => {
     if (!isShown) return undefined;
 
@@ -132,7 +141,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
     invariant(firstPath != null);
 
     (async () => {
-      const pathsToFetchMetaFrom = enableReadFileMeta ? paths : [firstPath];
+      const pathsToFetchMetaFrom = checkCompatibility ? paths : [firstPath];
 
       const newMetaEntries = await pMap(pathsToFetchMetaFrom, async (path) => {
         abortController.signal.throwIfAborted();
@@ -174,7 +183,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
     });
 
     return () => abortController.abort();
-  }, [enableReadFileMeta, firstPath, isShown, outFormatLocked, paths, setDetectedFileFormat, setFileFormat]);
+  }, [checkCompatibility, firstPath, isShown, outFormatLocked, paths, setDetectedFileFormat, setFileFormat]);
 
   const onConcatClick = useCallback(async () => {
     invariant(firstPath != null);
@@ -185,8 +194,8 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
     const generatedFileNames = await generateFileNames(mergedFileTemplate);
 
-    await onConcat({ paths, includeAllStreams, streams: firstFileMeta.ffprobeMeta.streams, fileFormat, clearBatchFilesAfterConcat, generatedFileNames });
-  }, [firstPath, fileFormat, outputDir, allFilesMeta, generateFileNames, mergedFileTemplate, onConcat, paths, includeAllStreams, clearBatchFilesAfterConcat]);
+    await onConcat({ paths, includeAllStreams, streams: firstFileMeta.ffprobeMeta.streams, fileFormat, clearBatchFilesAfterConcat, generatedFileNames, reencodeFiles });
+  }, [firstPath, fileFormat, outputDir, allFilesMeta, generateFileNames, mergedFileTemplate, onConcat, paths, includeAllStreams, clearBatchFilesAfterConcat, reencodeFiles]);
 
   const handleReadFileMetaCheckedChange = useCallback((checked: boolean) => {
     setEnableReadFileMeta(checked);
@@ -297,10 +306,12 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
           )}
 
           <div style={{ minHeight: '2.7em' }}>
-            {enableReadFileMeta && (!matchingFilesMeta || Object.values(problemsByFile).length > 0) && (
+            {reencodeFiles != null ? (
+              <Alert text={t('The files don\'t match, so they will all be re-encoded to match the first file. This is not lossless and takes longer. Only the first video and audio track of each file will be included.')} />
+            ) : checkCompatibility && (!matchingFilesMeta || Object.values(problemsByFile).length > 0) && (
               <Alert text={t('A mismatch was detected in at least one file. You may proceed, but the resulting file might not be playable.')} />
             )}
-            {!enableReadFileMeta && (
+            {!checkCompatibility && (
               <Alert text={t('File compatibility check is not enabled, so the merge operation might not produce a valid output. Enable "Check compatibility" below to check file compatibility before merging.')} />
             )}
 
@@ -314,7 +325,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
           <Dialog.ButtonRow>
             {!simpleMode && (
-              <Checkbox checked={enableReadFileMeta} onCheckedChange={handleReadFileMetaCheckedChange} label={t('Check compatibility')} />
+              <Checkbox checked={checkCompatibility} disabled={reencodeOnMismatch} onCheckedChange={handleReadFileMetaCheckedChange} label={t('Check compatibility')} />
             )}
 
             <Dialog.Close asChild>
@@ -332,6 +343,8 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
                   <Dialog.Title>{t('Merge options')}</Dialog.Title>
 
                   <Checkbox checked={includeAllStreams} onCheckedChange={(checked) => setIncludeAllStreams(checked === true)} label={`${t('Include all tracks?')} - ${t('If this is checked, all audio/video/subtitle/data tracks will be included. This may not always work for all file types. If not checked, only default streams will be included.')}`} />
+
+                  <Checkbox checked={reencodeOnMismatch} onCheckedChange={(checked) => setReencodeOnMismatch(checked === true)} label={`${t('Re-encode files that don\'t match?')} - ${t('If the files have different codecs or codec parameters (resolution, frame rate etc.), re-encode them all to match the first file instead of merging them losslessly. This is slower and not lossless. Files that match are always merged losslessly.')}`} />
 
                   <Checkbox checked={preserveMetadataOnMerge} onCheckedChange={(checked) => setPreserveMetadataOnMerge(checked === true)} label={t('Preserve original metadata when merging? (slow)')} />
 
@@ -358,7 +371,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
             <OutputFormatSelect disabled={fileFormat == null || detectedFileFormat == null} style={{ height: '2.1em', maxWidth: '20em' }} detectedFileFormat={detectedFileFormat} fileFormat={fileFormat} onOutputFormatUserChange={onOutputFormatUserChange} />
 
-            <DialogButton disabled={fileFormat == null} onClick={onConcatClick} primary>
+            <DialogButton disabled={fileFormat == null || (reencodeOnMismatch && matchingFilesMeta == null)} onClick={onConcatClick} primary>
               <AiOutlineMergeCells style={{ fontSize: '1.3em', verticalAlign: 'middle', marginRight: '.3em' }} />
               {t('Merge files')}
             </DialogButton>

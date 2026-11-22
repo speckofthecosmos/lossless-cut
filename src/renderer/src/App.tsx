@@ -597,7 +597,7 @@ function App() {
   const isEncoding = needSmartCut || lossyMode != null;
 
   const {
-    concatFiles, html5ifyDummy, cutMultiple, concatCutSegments, html5ify, fixInvalidDuration, decimate, extractStreams, tryDeleteFiles,
+    concatFiles, reencodeConcatFiles, html5ifyDummy, cutMultiple, concatCutSegments, html5ify, fixInvalidDuration, decimate, extractStreams, tryDeleteFiles,
   } = useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, treatOutputFileModifiedTimeAsStart, isEncoding, lossyMode, enableOverwriteOutput, outputPlaybackRate, cutFromAdjustmentFrames, cutToAdjustmentFrames, appendLastCommandsLog, encCustomBitrate: encBitrate, appendFfmpegCommandLog, ffmpegHwaccel });
 
   const { previewFilePath, setPreviewFilePath, usingDummyVideo, setUsingDummyVideo, userHtml5ifyCurrentFile, convertFormatBatch, html5ifyAndLoadWithPreferences } = useHtml5ify({
@@ -900,13 +900,15 @@ function App() {
     generateMergedFileNamesRaw({ ...params, isCustomFormatSelected, safeOutputFileName, maxLabelLength, exportCount })
   ), [exportCount, isCustomFormatSelected, maxLabelLength, safeOutputFileName]);
 
-  const userConcatFiles = useCallback(async ({ paths, includeAllStreams, streams, fileFormat: outFormat, clearBatchFilesAfterConcat, generatedFileNames }: {
+  const userConcatFiles = useCallback(async ({ paths, includeAllStreams, streams, fileFormat: outFormat, clearBatchFilesAfterConcat, generatedFileNames, reencodeFiles }: {
     paths: string[],
     includeAllStreams: boolean,
     streams: FFprobeStream[],
     fileFormat: string,
     clearBatchFilesAfterConcat: boolean,
     generatedFileNames: GeneratedOutFileNames,
+    /** If set, the files don't match, so they are re-encoded */
+    reencodeFiles: { path: string, ffprobeMeta: FileFfprobeMeta }[] | undefined,
   }) => {
     if (workingRef.current) return;
 
@@ -960,14 +962,19 @@ function App() {
 
       await maybeMkDeepOutDir({ outputDir: outDir, fileOutPath: outPath });
 
-      const { haveExcludedStreams } = await concatFiles({ paths, outPath, outDir, outFormat, metadataFromPath, includeAllStreams, streams, ffmpegExperimental, onProgress: setProgress, preserveMovData, movFastStart, preserveMetadataOnMerge, chapters: chaptersFromSegments });
+      const { haveExcludedStreams } = reencodeFiles != null
+        ? await reencodeConcatFiles({ files: reencodeFiles, outPath, outDir, outFormat, ffmpegExperimental, onProgress: setProgress, preserveMovData, movFastStart, preserveMetadataOnMerge, chapters: chaptersFromSegments })
+        : await concatFiles({ paths, outPath, outDir, outFormat, metadataFromPath, includeAllStreams, streams, ffmpegExperimental, onProgress: setProgress, preserveMovData, movFastStart, preserveMetadataOnMerge, chapters: chaptersFromSegments });
 
-      const outputSize = await readFileSize(outPath); // * 1.06; // testing:)
-      const sizeCheckResult = checkFileSizes(inputSize, outputSize);
-      if (sizeCheckResult != null) warnings.add(sizeCheckResult);
+      // when re-encoding, the output size is not expected to match the input size
+      if (reencodeFiles == null) {
+        const outputSize = await readFileSize(outPath); // * 1.06; // testing:)
+        const sizeCheckResult = checkFileSizes(inputSize, outputSize);
+        if (sizeCheckResult != null) warnings.add(sizeCheckResult);
+      }
 
       if (clearBatchFilesAfterConcat) closeBatch();
-      if (!includeAllStreams && haveExcludedStreams) notices.add(i18n.t('Some extra tracks have been discarded. You can change this option before merging.'));
+      if ((!includeAllStreams || reencodeFiles != null) && haveExcludedStreams) notices.add(i18n.t('Some extra tracks have been discarded. You can change this option before merging.'));
       if (!enableOverwriteOutput) warnings.add(i18n.t('Overwrite output setting is disabled and some files might have been skipped.'));
 
       if (!hideAllNotifications) {
@@ -1003,13 +1010,13 @@ function App() {
         return;
       }
 
-      const reportState = { includeAllStreams, streams, outFormat, clearBatchFilesAfterConcat };
+      const reportState = { includeAllStreams, streams, outFormat, clearBatchFilesAfterConcat, reencode: reencodeFiles != null };
       handleConcatFailed(err, reportState);
     } finally {
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [workingRef, ensureWritableOutDir, customOutDir, setWorking, segmentsToChapters, concatFiles, ffmpegExperimental, preserveMovData, movFastStart, preserveMetadataOnMerge, closeBatch, enableOverwriteOutput, hideAllNotifications, t, showOsNotification, openConcatFinishedDialog, handleConcatFailed]);
+  }, [workingRef, ensureWritableOutDir, customOutDir, setWorking, segmentsToChapters, concatFiles, reencodeConcatFiles, ffmpegExperimental, preserveMovData, movFastStart, preserveMetadataOnMerge, closeBatch, enableOverwriteOutput, hideAllNotifications, t, showOsNotification, openConcatFinishedDialog, handleConcatFailed]);
 
   const cleanupFiles = useCallback(async (cleanupChoices2: CleanupChoicesType) => {
     // Store paths before we reset state

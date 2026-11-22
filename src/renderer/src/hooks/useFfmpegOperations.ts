@@ -6,7 +6,9 @@ import i18n from 'i18next';
 
 import { getSuffixedOutPath, transferTimestamps, getOutFileExtension, getOutDir, getHtml5ifiedPath, unlinkWithRetry, getFrameDuration, isMac, html5ifiedPrefix, html5dummySuffix, assertFileExists, decodeText, isExecaError, getStdioString } from '../util';
 import { isCuttingStart, isCuttingEnd, runFfmpegWithProgress, getFfCommandLine, getDuration, createChaptersFromSegments, readFileFfprobeMeta, getExperimentalArgs, getVideoTimescaleArgs, logStdoutStderr, runFfmpegConcat, RefuseOverwriteError, runFfmpeg } from '../ffmpeg';
-import { flacEncodeArgs, getEffectiveAvoidNegativeTs, getKeyframeCutSeekCompensation, getMapStreamsArgs, getStreamIdsToCopy, isCopyingOnlyAudioStreams, isCropActive, isAspectRatioActive } from '../util/streams';
+import type { FileFfprobeMeta } from '../ffmpeg';
+import { flacEncodeArgs, getEffectiveAvoidNegativeTs, getKeyframeCutSeekCompensation, getMapStreamsArgs, getStreamIdsToCopy, isCopyingOnlyAudioStreams, isCropActive, isAspectRatioActive, getRealVideoStreams, getAudioStreams } from '../util/streams';
+import { getConcatInput, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodeTarget, getConcatSegment } from '../util/concat';
 import { needsSmartCut, getCodecParams } from '../smartcut';
 import { getGuaranteedSegments, isDurationValid } from '../segments';
 import type { FFprobeStream } from '../../../common/ffprobe';
@@ -16,10 +18,10 @@ import type { AllFilesMeta, Chapter, CopyfileStreams, LiteFFprobeStream, ParamsB
 import type { LossyMode } from '../../../main';
 import { UserFacingError } from '../../errors';
 import mainApi from '../mainApi';
-import { formatFfmpegNumber, getFixChannelLayoutFilter, getHwaccelArgs, hasCustomChannelLayout } from '../../../common/util';
+import { formatFfmpegNumber, getFixChannelLayoutFilter, getHwaccelArgs, hasCustomChannelLayout, parseFfprobeDuration } from '../../../common/util';
 import { join, resolve, dirname, extname } from '../util/path';
 
-const { writeFile, mkdir, access, constants: { W_OK } } = window.require('node:fs/promises');
+const { writeFile, mkdir, rm, access, constants: { W_OK } } = window.require('node:fs/promises');
 
 
 export class OutputNotWritableError extends Error {
@@ -129,7 +131,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
 
   const getOutputPlaybackRateArgs = useCallback(() => (outputPlaybackRate !== 1 ? ['-itsscale', String(1 / outputPlaybackRate)] : []), [outputPlaybackRate]);
 
-  const concatFiles = useCallback(async ({ paths, outDir, outPath, metadataFromPath, includeAllStreams, streams, outFormat, ffmpegExperimental, onProgress = () => undefined, preserveMovData, movFastStart, chapters, preserveMetadataOnMerge, videoTimebase }: {
+  const concatFiles = useCallback(async ({ paths, outDir, outPath, metadataFromPath, includeAllStreams, streams, outFormat, ffmpegExperimental, onProgress = () => undefined, preserveMovData, movFastStart, chapters, preserveMetadataOnMerge, videoTimebase, mapStreamsArgs: customMapStreamsArgs }: {
     paths: string[],
     outDir: string | undefined,
     outPath: string,
@@ -144,6 +146,8 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     chapters: Chapter[] | undefined,
     preserveMetadataOnMerge: boolean,
     videoTimebase?: number | undefined,
+    /** Used instead of mapping (and copying) the streams of `streams` */
+    mapStreamsArgs?: string[] | undefined,
   }) => {
     if (await shouldSkipExistingFile(outPath)) return { haveExcludedStreams: false };
 
@@ -192,7 +196,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       }
 
       const { streamIdsToCopy, excludedStreamIds } = getStreamIdsToCopy({ streams, includeAllStreams });
-      const mapStreamsArgs = getMapStreamsArgs({
+      const mapStreamsArgs = customMapStreamsArgs ?? getMapStreamsArgs({
         allFilesMeta: { [metadataFromPath]: { streams } },
         copyFileStreams: [{ path: metadataFromPath, streamIds: streamIdsToCopy }],
         outFormat,
@@ -252,6 +256,91 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       if (chaptersPath) await tryDeleteFiles([chaptersPath]);
     }
   }, [appendLastCommandsLog, shouldSkipExistingFile, treatInputFileModifiedTimeAsStart, treatOutputFileModifiedTimeAsStart]);
+
+  // Used when merging files that don't match: each file is converted to an intermediate file with the same parameters
+  // (see getConcatReencodeInputArgs), then they are merged as usual (video stream copy, audio encoded once).
+  const reencodeConcatFiles = useCallback(async ({ files, outDir, outPath, onProgress, ...rest }: {
+    files: { path: string, ffprobeMeta: FileFfprobeMeta }[],
+    outDir: string,
+    outPath: string,
+    onProgress: (a: number) => void,
+  } & Pick<Parameters<typeof concatFiles>[0], 'outFormat' | 'ffmpegExperimental' | 'preserveMovData' | 'movFastStart' | 'chapters' | 'preserveMetadataOnMerge'>) => {
+    const [firstFile] = files;
+    invariant(firstFile != null);
+
+    if (await shouldSkipExistingFile(outPath)) return { haveExcludedStreams: false };
+
+    const inputs = files.map((file) => getConcatInput(file));
+
+    // choose the video encoder the same way as smart cut does: same codec as the (first) source, or the lossy mode encoder
+    let videoEncoder: { codec: string, bitrate: number } | undefined;
+    const videoReferenceFile = files.find(({ ffprobeMeta }) => getRealVideoStreams(ffprobeMeta.streams).length > 0);
+    if (videoReferenceFile != null) {
+      const [videoStream] = getRealVideoStreams(videoReferenceFile.ffprobeMeta.streams);
+      invariant(videoStream != null);
+      const { videoCodec, videoBitrate } = await getCodecParams({ path: videoReferenceFile.path, fileDuration: parseFfprobeDuration(videoReferenceFile.ffprobeMeta.format.duration), streams: [videoStream] });
+      videoEncoder = { codec: lossyMode ? lossyMode.videoEncoder : videoCodec, bitrate: videoBitrate };
+    }
+
+    const target = getConcatReencodeTarget({ inputs, videoEncoder });
+    console.log('Re-encoding files before merging', target);
+
+    const segmentDurations = inputs.map((input) => getConcatSegment({ input, target }).duration);
+    const totalDuration = sum(segmentDurations);
+    const progresses = inputs.map(() => 0);
+    // the final merge (stream copy, audio encode) is fast compared to converting the files
+    const convertProgressShare = 0.9;
+
+    const tmpDir = join(outDir, `llc-merge-${Date.now()}`);
+    await mkdir(tmpDir);
+
+    const running = new Set<Promise<unknown>>();
+    try {
+      const tmpPaths = await pMap(inputs, async (input, i) => {
+        const tmpPath = join(tmpDir, `${String(i).padStart(5, '0')}.mkv`);
+        const ffmpegArgs = getConcatReencodeInputArgs({ input, target, outPath: tmpPath });
+        appendFfmpegCommandLog(ffmpegArgs);
+        const promise = runFfmpegWithProgress({
+          ffmpegArgs,
+          duration: segmentDurations[i],
+          onProgress: (progress) => {
+            progresses[i] = progress;
+            onProgress((sum(progresses.map((p, j) => p * segmentDurations[j]!)) / totalDuration) * convertProgressShare);
+          },
+        });
+        running.add(promise);
+        try {
+          await promise;
+        } finally {
+          running.delete(promise);
+        }
+        return tmpPath;
+      }, { concurrency: 2 });
+
+      await concatFiles({
+        ...rest,
+        paths: tmpPaths,
+        outDir,
+        outPath,
+        metadataFromPath: firstFile.path,
+        includeAllStreams: false,
+        streams: firstFile.ffprobeMeta.streams,
+        mapStreamsArgs: getConcatReencodeOutputArgs(target),
+        onProgress: (progress) => onProgress(convertProgressShare + progress * (1 - convertProgressShare)),
+      });
+    } finally {
+      // if one file failed, wait for the others that are still being converted before deleting the folder
+      await Promise.allSettled(running);
+      await rm(tmpDir, { recursive: true, force: true }).catch((err: unknown) => console.error('Failed to delete', tmpDir, err));
+    }
+
+    // only the first video and the first audio track of each file are included
+    const haveExcludedStreams = files.some(({ ffprobeMeta: { streams } }) => {
+      const includedStreams = new Set([getRealVideoStreams(streams)[0], getAudioStreams(streams)[0]]);
+      return streams.some((stream) => !includedStreams.has(stream));
+    });
+    return { haveExcludedStreams };
+  }, [appendFfmpegCommandLog, concatFiles, lossyMode, shouldSkipExistingFile]);
 
   const losslessCutSingle = useCallback(async ({
     keyframeCut: ssBeforeInput, avoidNegativeTs, copyFileStreams, cutFrom, cutTo, chaptersPath, onProgress, outPath,
@@ -1157,7 +1246,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
   }, [extractAttachmentStreams, extractNonAttachmentStreams, filePath]);
 
   return {
-    cutMultiple, concatFiles, html5ify, html5ifyDummy, fixInvalidDuration, decimate, concatCutSegments, extractStreams, tryDeleteFiles,
+    cutMultiple, concatFiles, reencodeConcatFiles, html5ify, html5ifyDummy, fixInvalidDuration, decimate, concatCutSegments, extractStreams, tryDeleteFiles,
   };
 }
 
