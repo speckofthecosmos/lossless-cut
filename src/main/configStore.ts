@@ -171,6 +171,7 @@ const defaults: Config = {
   storeWindowBounds: true,
   waveformMode: undefined,
   thumbnailsEnabled: false,
+  batchThumbnailsEnabled: true,
   keyframesEnabled: true,
   reducedMotion: 'user',
   ffmpegHwaccel: 'none',

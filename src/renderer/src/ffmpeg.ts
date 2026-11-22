@@ -365,11 +365,12 @@ export async function getDefaultOutFormat({ filePath, fileMeta: { format } }: { 
 export type FileFfprobeMeta = Awaited<ReturnType<typeof readFileFfprobeMeta>>;
 export type FileStream = FileFfprobeMeta['streams'][number];
 
-async function renderThumbnail(filePath: string, timestamp: number, signal: AbortSignal) {
+export async function renderThumbnail(filePath: string, timestamp: number, signal: AbortSignal, height = 200) {
   const args = [
-    '-ss', String(timestamp),
+    // `-ss 0` on a single JPEG makes ffmpeg output nothing
+    ...(timestamp > 0 ? ['-ss', String(timestamp)] : []),
     ...getInputArgs(filePath),
-    '-vf', 'scale=-2:200',
+    '-vf', `scale=-2:${height}`,
     '-f', 'image2',
     '-vframes', '1',
     '-q:v', '10',
@@ -377,6 +378,7 @@ async function renderThumbnail(filePath: string, timestamp: number, signal: Abor
   ];
 
   const { stdout } = await runFfmpeg(args, { cancelSignal: signal }, { logCli: false });
+  if (stdout.length === 0) throw new Error('No frame to make a thumbnail from');
 
   const blob = safeCreateBlob(stdout, { type: 'image/jpeg' });
   return URL.createObjectURL(blob);

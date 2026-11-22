@@ -13,6 +13,7 @@ import BatchFile from './BatchFile';
 import { controlsBackground, darkModeTransition, primaryColor } from '../colors';
 import type { BatchFile as BatchFileType } from '../types';
 import useUserSettings from '../hooks/useUserSettings';
+import useBatchThumbnails from '../hooks/useBatchThumbnails';
 
 
 const iconStyle = {
@@ -38,10 +39,13 @@ function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBa
   onDrop: DragEventHandler<HTMLDivElement>,
 }) {
   const { t } = useTranslation();
-  const { springAnimation, simpleMode } = useUserSettings();
+  const { springAnimation, simpleMode, batchThumbnailsEnabled } = useUserSettings();
 
   const [sortDesc, setSortDesc] = useState<boolean>();
   const [draggingId, setDraggingId] = useState<UniqueIdentifier | undefined>();
+
+  const batchPaths = useMemo(() => batchFiles.map((f) => f.path), [batchFiles]);
+  const { urls: thumbnailUrls, requestThumbnail, cancelThumbnail } = useBatchThumbnails({ paths: batchPaths, enabled: batchThumbnailsEnabled });
 
   const sortableList = batchFiles.map((batchFile) => ({ id: batchFile.path, batchFile }));
 
@@ -104,13 +108,13 @@ function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBa
         <SortableContext items={sortableList} strategy={verticalListSortingStrategy}>
           <div style={{ overflowX: 'hidden', overflowY: 'auto' }}>
             {sortableList.map(({ batchFile: { path, name } }, index) => (
-              <BatchFile key={path} index={index} path={path} name={name} isSelected={selectedBatchFiles.includes(path)} isOpen={filePath === path} onSelect={onBatchFileSelect} onDelete={batchListRemoveFile} onGroup={selectedBatchFiles.length > 1 && selectedBatchFiles.includes(path) ? onGroupClick : undefined} onUngroup={onUngroupClick} />
+              <BatchFile key={path} index={index} path={path} name={name} isSelected={selectedBatchFiles.includes(path)} isOpen={filePath === path} onSelect={onBatchFileSelect} onDelete={batchListRemoveFile} onGroup={selectedBatchFiles.length > 1 && selectedBatchFiles.includes(path) ? onGroupClick : undefined} onUngroup={onUngroupClick} showThumbnail={batchThumbnailsEnabled} thumbnailUrl={thumbnailUrls?.get(path)} onThumbnailVisible={requestThumbnail} onThumbnailHidden={cancelThumbnail} />
             ))}
           </div>
         </SortableContext>
 
         <DragOverlay>
-          {draggingFile ? <BatchFile dragging index={sortableList.indexOf(draggingFile)} path={draggingFile.batchFile.path} name={draggingFile.batchFile.name} /> : null}
+          {draggingFile ? <BatchFile dragging index={sortableList.indexOf(draggingFile)} path={draggingFile.batchFile.path} name={draggingFile.batchFile.name} showThumbnail={batchThumbnailsEnabled} thumbnailUrl={thumbnailUrls?.get(draggingFile.batchFile.path)} /> : null}
         </DragOverlay>
       </DndContext>
     </motion.div>
