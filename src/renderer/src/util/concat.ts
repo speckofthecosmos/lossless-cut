@@ -72,6 +72,27 @@ export function getConcatReferenceIndex(files: (readonly [string, { ffprobeMeta:
 }
 
 /**
+The reference for a list of clips put together by hand (the edit list, groups): the format that most clips share (on a tie, the one with
+the most footage, then the earliest). When no two clips share a format, the first clip's, because the first clip is what the user put first,
+not the longest one (which could be e.g. a single portrait clip among landscape ones).
+*/
+export function getListReferenceIndex(files: (readonly [string, { ffprobeMeta: { streams: FFprobeStream[], format: { duration?: string | undefined } } }])[]) {
+  const signatures = files.map(([, { ffprobeMeta }]) => getStreamsSignature(ffprobeMeta.streams));
+  const stats = new Map<string, { count: number, duration: number }>();
+  files.forEach(([, { ffprobeMeta }], i) => {
+    const stat = stats.get(signatures[i]!) ?? { count: 0, duration: 0 };
+    stats.set(signatures[i]!, { count: stat.count + 1, duration: stat.duration + (parseFfprobeDuration(ffprobeMeta.format.duration) ?? 0) });
+  });
+  let referenceIndex = 0;
+  signatures.forEach((signature, i) => {
+    const stat = stats.get(signature)!;
+    const best = stats.get(signatures[referenceIndex]!)!;
+    if (stat.count > best.count || (stat.count === best.count && stat.count > 1 && stat.duration > best.duration)) referenceIndex = i;
+  });
+  return referenceIndex;
+}
+
+/**
 Checks whether the files can be merged losslessly (concat demuxer with stream copy), by comparing each stream
 of every file with the stream at the same index of the reference file (by default the first file).
 Returns the problems of each file (keyed by path). Files without problems are not included.

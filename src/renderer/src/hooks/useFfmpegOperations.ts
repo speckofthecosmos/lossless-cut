@@ -9,7 +9,7 @@ import { getSuffixedOutPath, transferTimestamps, getOutFileExtension, getOutDir,
 import { isCuttingStart, isCuttingEnd, runFfmpegWithProgress, getFfCommandLine, getDuration, createChaptersFromSegments, readFileFfprobeMeta, getExperimentalArgs, getVideoTimescaleArgs, logStdoutStderr, runFfmpegConcat, RefuseOverwriteError, runFfmpeg, readFfconcatParts } from '../ffmpeg';
 import type { FileFfprobeMeta } from '../ffmpeg';
 import { flacEncodeArgs, getEffectiveAvoidNegativeTs, getKeyframeCutSeekCompensation, getMapStreamsArgs, getStreamIdsToCopy, isCopyingOnlyAudioStreams, isCropActive, isAspectRatioActive, getRealVideoStreams, getAudioStreams } from '../util/streams';
-import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment, getLosslessEndTrim } from '../util/concat';
+import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment, getLosslessEndTrim, getListReferenceIndex } from '../util/concat';
 import { needsSmartCut, getCodecParams } from '../smartcut';
 import { getGuaranteedSegments, isDurationValid } from '../segments';
 import type { FFprobeStream } from '../../../common/ffprobe';
@@ -410,7 +410,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     cache?: Map<string, string> | undefined,
   }) => {
     const fileEntries = uniqBy(pieces, 'path').map((piece) => [piece.path, piece] as const);
-    const referenceIndex = getConcatReferenceIndex(fileEntries);
+    const referenceIndex = getListReferenceIndex(fileEntries);
     const problems = copyWhole ? {} : getConcatProblems(fileEntries, referenceIndex);
     const plan = getConcatReencodePlan({ files: fileEntries, problems, referenceIndex, outFormat: 'mp4', lossyMode: false });
     const referenceFile = fileEntries[referenceIndex]![1];

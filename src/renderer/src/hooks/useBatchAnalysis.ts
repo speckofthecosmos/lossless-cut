@@ -5,7 +5,7 @@ import type { FileFfprobeMeta } from '../ffmpeg';
 import { readFileFfprobeMeta, getStreamFps } from '../ffmpeg';
 import { createTaskQueue } from '../util/taskQueue';
 import { getRealVideoStreams } from '../util/streams';
-import { getConcatProblems, getConcatReferenceIndex } from '../util/concat';
+import { getConcatProblems, getListReferenceIndex } from '../util/concat';
 import type { ConcatProblem } from '../util/concat';
 import { isFfconcatPath, parseFfprobeDuration } from '../../../common/util';
 import type { FfmpegHwAccel } from '../../../common/types';
@@ -103,7 +103,7 @@ export default function useBatchAnalysis({ paths, enabled, ffmpegHwaccel }: { pa
       const result = results.get(path);
       return result != null && !(result instanceof Error) ? [[path, result] as const] : [];
     });
-    const problems: Record<string, ConcatProblem[]> = files.length > 1 ? getConcatProblems(files, getConcatReferenceIndex(files)) : {};
+    const problems: Record<string, ConcatProblem[]> = files.length > 1 ? getConcatProblems(files, getListReferenceIndex(files)) : {};
     const toCheck = paths.filter((path) => !isFfconcatPath(path));
     return {
       byPath: new Map(files.map(([path, analysis]) => [path, { analysis, problems: problems[path] }])),

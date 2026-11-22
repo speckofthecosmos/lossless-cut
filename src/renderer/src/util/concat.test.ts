@@ -1,7 +1,7 @@
 import { test, expect, describe } from 'vitest';
 
 import type { ConcatInput } from './concat';
-import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment, getLosslessEndTrim, getStreamRotation, hasHiddenFrames } from './concat';
+import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment, getLosslessEndTrim, getListReferenceIndex, getStreamRotation, hasHiddenFrames } from './concat';
 import type { FFprobeStream } from '../../../common/ffprobe';
 
 
@@ -191,6 +191,16 @@ describe('reference and hidden frames', () => {
     expect(getConcatReferenceIndex([withDuration('a', [odd], '60'), withDuration('b', [videoStream], '2'), withDuration('c', [videoStream], '2')])).toBe(0);
     // tie: the earliest file
     expect(getConcatReferenceIndex([withDuration('a', [odd], '2'), withDuration('b', [videoStream], '2')])).toBe(0);
+  });
+
+  test('getListReferenceIndex: the format most clips share, else the first clip', () => {
+    expect(getListReferenceIndex([])).toBe(0);
+    // a long odd clip doesn't decide the format when two others share one
+    expect(getListReferenceIndex([withDuration('a', [odd], '60'), withDuration('b', [videoStream], '2'), withDuration('c', [videoStream], '2')])).toBe(1);
+    // all different: the first clip, not the longest
+    expect(getListReferenceIndex([withDuration('a', [videoStream], '2'), withDuration('b', [odd], '60')])).toBe(0);
+    // equally shared: the one with more footage
+    expect(getListReferenceIndex([withDuration('a', [odd], '2'), withDuration('b', [odd], '2'), withDuration('c', [videoStream], '5'), withDuration('d', [videoStream], '5')])).toBe(2);
   });
 
   test('getConcatProblems with a reference other than the first file', () => {
