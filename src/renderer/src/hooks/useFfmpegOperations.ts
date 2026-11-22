@@ -5,7 +5,7 @@ import invariant from 'tiny-invariant';
 import i18n from 'i18next';
 
 import { getSuffixedOutPath, transferTimestamps, getOutFileExtension, getOutDir, getHtml5ifiedPath, unlinkWithRetry, getFrameDuration, isMac, html5ifiedPrefix, html5dummySuffix, assertFileExists, decodeText, isExecaError, getStdioString } from '../util';
-import { isCuttingStart, isCuttingEnd, runFfmpegWithProgress, getFfCommandLine, getDuration, createChaptersFromSegments, readFileFfprobeMeta, getExperimentalArgs, getVideoTimescaleArgs, logStdoutStderr, runFfmpegConcat, RefuseOverwriteError, runFfmpeg } from '../ffmpeg';
+import { isCuttingStart, isCuttingEnd, runFfmpegWithProgress, getFfCommandLine, getDuration, createChaptersFromSegments, readFileFfprobeMeta, getExperimentalArgs, getVideoTimescaleArgs, logStdoutStderr, runFfmpegConcat, RefuseOverwriteError, runFfmpeg, readFfconcatParts } from '../ffmpeg';
 import type { FileFfprobeMeta } from '../ffmpeg';
 import { flacEncodeArgs, getEffectiveAvoidNegativeTs, getKeyframeCutSeekCompensation, getMapStreamsArgs, getStreamIdsToCopy, isCopyingOnlyAudioStreams, isCropActive, isAspectRatioActive, getRealVideoStreams, getAudioStreams } from '../util/streams';
 import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment } from '../util/concat';
@@ -18,7 +18,9 @@ import type { AllFilesMeta, Chapter, CopyfileStreams, LiteFFprobeStream, ParamsB
 import type { LossyMode } from '../../../main';
 import { UserFacingError } from '../../errors';
 import mainApi from '../mainApi';
-import { formatFfmpegNumber, getFixChannelLayoutFilter, getHwaccelArgs, hasCustomChannelLayout, parseFfprobeDuration } from '../../../common/util';
+import { formatFfmpegNumber, getFixChannelLayoutFilter, getHwaccelArgs, getInputArgs, hasCustomChannelLayout, isFfconcatPath, parseFfprobeDuration } from '../../../common/util';
+import type { FfconcatPart } from '../util/ffconcat';
+import { formatFfconcatPart } from '../util/ffconcat';
 import { join, resolve, dirname, extname } from '../util/path';
 
 const { writeFile, mkdir, rm, access, constants: { W_OK } } = window.require('node:fs/promises');
@@ -196,7 +198,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       let metadataSourceIndex: number | undefined;
       if (preserveMetadataOnMerge) {
         // If preserve metadata, add the first file (we will get metadata from this input)
-        metadataSourceIndex = addInput(['-i', metadataFromPath]);
+        metadataSourceIndex = addInput(getInputArgs(metadataFromPath));
       }
 
       let chaptersInputIndex: number | undefined;
@@ -248,10 +250,9 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       // https://superuser.com/questions/787064/filename-quoting-in-ffmpeg-concat
       // Must add "file:" or we get "Impossible to open 'pipe:xyz.mp4'" on newer ffmpeg versions
       // https://superuser.com/questions/718027/ffmpeg-concat-doesnt-work-with-absolute-path
-      const concatTxt = paths.map((file, i) => [
-        `file 'file:${resolve(file).replaceAll('\'', String.raw`'\''`)}'`,
-        ...(outpoints?.[i] != null ? [`outpoint ${formatFfmpegNumber(outpoints[i])}`] : []),
-      ].join('\n')).join('\n');
+      // An ffconcat file (e.g. a group of files) can't be nested in the list (its absolute paths would need -safe 0 there too), so list its files instead
+      const concatParts = (await pMap(paths, async (path, i): Promise<FfconcatPart[]> => (isFfconcatPath(path) ? readFfconcatParts(path) : [{ path: resolve(path), outpoint: outpoints?.[i] }]), { concurrency: 1 })).flat();
+      const concatTxt = concatParts.map((part) => formatFfconcatPart(part)).join('\n');
 
       const ffmpegCommandLine = getFfCommandLine('ffmpeg', ffmpegArgs);
 
@@ -452,7 +453,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
         // Don't cut/seek cover art or images attached by users - it will break them, see https://github.com/mifi/lossless-cut/issues/2884
         const streamParams = streamIds.map((streamId) => fileParams?.paramsByStream.get(streamId));
         if (streamIds.length === 1 && streamParams[0]?.disposition === 'attached_pic') {
-          return ['-i', path];
+          return getInputArgs(path);
         }
 
         const itsOffsetArgs = fileParams?.offset ? ['-itsoffset', formatFfmpegNumber(fileParams.offset)] : [];
@@ -460,13 +461,13 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
         return [
           ...cutFromArgs,
           ...itsOffsetArgs,
-          '-i', path,
+          ...getInputArgs(path),
           ...cutToArgs,
         ];
       })
       : [
         ...(ssBeforeInput ? [...cutFromArgs, ...seekCompensationArgs] : []),
-        '-i', copyFileStreamsFiltered[0]!.path,
+        ...getInputArgs(copyFileStreamsFiltered[0]!.path),
         ...(!ssBeforeInput ? cutFromArgs : []),
         ...cutToArgs,
       ];
@@ -681,7 +682,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       // '-loglevel', 'warning',
 
       '-ss', formatFfmpegNumber(cutFrom), // if we don't -ss before -i, seeking will be slow for long files, see https://github.com/mifi/lossless-cut/issues/126#issuecomment-1135451043
-      '-i', filePath,
+      ...getInputArgs(filePath),
       '-ss', '0', // If we don't do this, the output seems to start with an empty black after merging with the encoded part
       '-t', formatFfmpegNumber(cutTo - cutFrom),
 
@@ -1062,7 +1063,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       '-hide_banner',
       ...((video === 'lq' || video === 'hq') ? getHwaccelArgs(ffmpegHwaccel) : []),
 
-      '-i', filePathArg,
+      ...getInputArgs(filePathArg),
       ...videoArgs,
       ...audioArgs,
       ...audioFilterArgs,
@@ -1090,7 +1091,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     const ffmpegArgs = [
       '-hide_banner',
 
-      '-i', filePathArg,
+      ...getInputArgs(filePathArg),
 
       // https://github.com/mifi/lossless-cut/issues/1415
       '-map_metadata', '0',
@@ -1122,7 +1123,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       // https://stackoverflow.com/questions/67088473/remove-all-non-key-frames-from-video-without-re-encoding
       // '-discard', 'nokey', // doesn't seem to work with hevc, so use noise=drop=not(key) instead
       // https://chatgpt.com/share/6a1c3be1-1064-83ec-b5c1-fa91ddf3cde8
-      '-i', filePathArg,
+      ...getInputArgs(filePathArg),
       '-map', 'v:0',
       '-c', 'copy',
       '-bsf:v', `noise=drop=not(key),noise=drop='mod(n\\,${formatFfmpegNumber(n)})',setts=ts='N/${formatFfmpegNumber(fps)}/TB_OUT'`,
@@ -1209,7 +1210,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     const ffmpegArgs = [
       '-hide_banner',
 
-      '-i', filePath,
+      ...getInputArgs(filePath),
       ...streamArgs,
     ];
 
@@ -1250,7 +1251,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       '-hide_banner',
       '-loglevel', 'error',
       ...streamArgs,
-      '-i', filePath,
+      ...getInputArgs(filePath),
     ];
 
     try {

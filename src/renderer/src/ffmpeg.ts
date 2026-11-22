@@ -14,9 +14,12 @@ import type { FFprobeChapter, FFprobeFormat, FFprobeProbeResult, FFprobeStream }
 import { parseSrt, parseSrtToSegments } from './edlFormats';
 import { UnsupportedFileError, UserFacingError } from '../errors';
 import mainApi from './mainApi';
-import { parseFfprobeDuration } from '../../common/util';
+import { getInputArgs, parseFfprobeDuration } from '../../common/util';
+import { parseFfconcat } from './util/ffconcat';
+import { dirname, resolve } from './util/path';
 
 const { ffmpeg } = window.require('@electron/remote').require('./index.js');
+const { readFile } = window.require('node:fs/promises');
 
 const { renderWaveformPng, mapTimesToSegments, detectSceneChanges, captureFrames, captureFrameToFile, captureFrameToClipboard, getFfCommandLine, runFfmpegConcat, runFfmpegWithProgress, getDuration, abortFfmpegs, runFfmpeg, runFfprobe, getFfmpegPath, setCustomFfPath, checkFfExists, detectLoop } = ffmpeg;
 
@@ -71,7 +74,7 @@ export async function readFrames({ filePath, from, to, streamIndex }: {
   streamIndex: number,
 }) {
   const intervalsArgs = from != null && to != null ? ['-read_intervals', `${from}%${to}`] : [];
-  const { stdout } = await runFfprobe(['-v', 'error', ...intervalsArgs, '-show_packets', '-select_streams', String(streamIndex), '-show_entries', 'packet=pts_time,flags', '-of', 'json', filePath], { logCli: false });
+  const { stdout } = await runFfprobe(['-v', 'error', ...intervalsArgs, '-show_packets', '-select_streams', String(streamIndex), '-show_entries', 'packet=pts_time,flags', '-of', 'json', ...getInputArgs(filePath)], { logCli: false });
   const createdAt = new Date();
   const packetsFiltered: Frame[] = (JSON.parse(decodeText(stdout)).packets as { flags: string, pts_time: string }[])
     .map((p) => ({
@@ -303,16 +306,15 @@ async function determineSourceFileFormat(ffprobeFormatsStr: string | undefined, 
   }
 }
 
-export async function getDefaultOutFormat({ filePath, fileMeta: { format } }: { filePath: string, fileMeta: { format: Pick<FFprobeFormat, 'format_name'> } }) {
-  const assumedFormat = await determineSourceFileFormat(format.format_name, filePath);
-
-  return mapInputToOutputFormat(assumedFormat);
+export async function readFfconcatParts(filePath: string) {
+  const parts = parseFfconcat(await readFile(filePath, 'utf8'));
+  return parts.map((part) => ({ ...part, path: resolve(dirname(filePath), part.path) }));
 }
 
 export async function readFileFfprobeMeta(filePath: string) {
   try {
     const { stdout } = await runFfprobe([
-      '-of', 'json', '-show_chapters', '-show_format', '-show_entries', 'stream', '-i', filePath, '-hide_banner',
+      '-of', 'json', '-show_chapters', '-show_format', '-show_entries', 'stream', ...getInputArgs(filePath), '-hide_banner',
     ]);
 
     let parsedJson: FFprobeProbeResult;
@@ -343,13 +345,30 @@ export async function readFileFfprobeMeta(filePath: string) {
   }
 }
 
+export async function getDefaultOutFormat({ filePath, fileMeta: { format } }: { filePath: string, fileMeta: { format: Pick<FFprobeFormat, 'format_name'> } }) {
+  let formatFilePath = filePath;
+  let formatName = format.format_name;
+  // FFmpeg can read an ffconcat script (concat demuxer) but not write one, so use the format of its first file
+  if (formatName === 'concat') {
+    const [firstPart] = await readFfconcatParts(filePath);
+    if (firstPart != null) {
+      formatFilePath = firstPart.path;
+      formatName = (await readFileFfprobeMeta(firstPart.path)).format.format_name;
+    }
+  }
+
+  const assumedFormat = await determineSourceFileFormat(formatName, formatFilePath);
+
+  return mapInputToOutputFormat(assumedFormat);
+}
+
 export type FileFfprobeMeta = Awaited<ReturnType<typeof readFileFfprobeMeta>>;
 export type FileStream = FileFfprobeMeta['streams'][number];
 
 async function renderThumbnail(filePath: string, timestamp: number, signal: AbortSignal) {
   const args = [
     '-ss', String(timestamp),
-    '-i', filePath,
+    ...getInputArgs(filePath),
     '-vf', 'scale=-2:200',
     '-f', 'image2',
     '-vframes', '1',
@@ -366,7 +385,7 @@ async function renderThumbnail(filePath: string, timestamp: number, signal: Abor
 export async function extractSubtitleTrack(filePath: string, streamId: number) {
   const args = [
     '-hide_banner',
-    '-i', filePath,
+    ...getInputArgs(filePath),
     '-map', `0:${streamId}`,
     '-f', 'srt',
     '-',
@@ -389,7 +408,7 @@ export async function extractSrtGpsTrack(filePath: string, streamId: number) {
 export async function extractSubtitleTrackVtt(filePath: string, streamId: number) {
   const args = [
     '-hide_banner',
-    '-i', filePath,
+    ...getInputArgs(filePath),
     '-map', `0:${streamId}`,
     '-f', 'webvtt',
     '-',
@@ -432,8 +451,7 @@ export async function extractWaveform({ filePath, outPath }: { filePath: string,
 
   console.time('ffmpeg');
   await runFfmpeg([
-    '-i',
-    filePath,
+    ...getInputArgs(filePath),
     '-filter_complex',
     filter,
     '-map',

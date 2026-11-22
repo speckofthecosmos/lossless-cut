@@ -22,16 +22,18 @@ const iconStyle = {
   padding: '.2em .3em',
 };
 
-function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBatchFiles, onBatchFileSelect, batchListRemoveFile, closeBatch, onMergeFilesClick, onBatchConvertToSupportedFormatClick, onDrop }: {
+function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBatchFiles, onBatchFileSelect, batchListRemoveFile, closeBatch, onMergeFilesClick, onGroupClick, onUngroupClick, onBatchConvertToSupportedFormatClick, onDrop }: {
   selectedBatchFiles: string[],
   filePath: string | undefined,
   width: number,
   batchFiles: BatchFileType[],
   setBatchFiles: (f: BatchFileType[]) => void,
-  onBatchFileSelect: (f: string) => void,
+  onBatchFileSelect: (f: string, modifiers: { toggle: boolean, range: boolean }) => void,
   batchListRemoveFile: (path: string | undefined) => void,
   closeBatch: () => void,
   onMergeFilesClick: () => void,
+  onGroupClick: () => void,
+  onUngroupClick: (paths: string[]) => void,
   onBatchConvertToSupportedFormatClick: () => void,
   onDrop: DragEventHandler<HTMLDivElement>,
 }) {
@@ -102,7 +104,7 @@ function BatchFilesList({ selectedBatchFiles, filePath, width, batchFiles, setBa
         <SortableContext items={sortableList} strategy={verticalListSortingStrategy}>
           <div style={{ overflowX: 'hidden', overflowY: 'auto' }}>
             {sortableList.map(({ batchFile: { path, name } }, index) => (
-              <BatchFile key={path} index={index} path={path} name={name} isSelected={selectedBatchFiles.includes(path)} isOpen={filePath === path} onSelect={onBatchFileSelect} onDelete={batchListRemoveFile} />
+              <BatchFile key={path} index={index} path={path} name={name} isSelected={selectedBatchFiles.includes(path)} isOpen={filePath === path} onSelect={onBatchFileSelect} onDelete={batchListRemoveFile} onGroup={selectedBatchFiles.length > 1 && selectedBatchFiles.includes(path) ? onGroupClick : undefined} onUngroup={onUngroupClick} />
             ))}
           </div>
         </SortableContext>

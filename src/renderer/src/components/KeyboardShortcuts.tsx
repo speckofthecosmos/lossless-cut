@@ -650,6 +650,14 @@ const KeyboardShortcuts = memo(({
         name: t('Merge/concatenate files'),
         category: batchFilesCategory,
       },
+      groupBatchFiles: {
+        name: t('Group selected files into one item'),
+        category: batchFilesCategory,
+      },
+      ungroupBatchFiles: {
+        name: t('Ungroup selected groups'),
+        category: batchFilesCategory,
+      },
 
       // otherCategory
       toggleKeyframeCutMode: {

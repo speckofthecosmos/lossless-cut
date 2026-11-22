@@ -1,29 +1,35 @@
 import type { CSSProperties, MouseEventHandler } from 'react';
 import { memo, useRef, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FaFile, FaTimes } from 'react-icons/fa';
+import { FaFile, FaLayerGroup, FaTimes } from 'react-icons/fa';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
 import useContextMenu from '../hooks/useContextMenu';
 import { dangerColor, primaryColor, primaryTextColor } from '../colors';
+import { isFfconcatPath } from '../../../common/util';
 
-function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, dragging }: {
+function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, onGroup, onUngroup, dragging }: {
   path: string,
   index: number,
   isOpen?: boolean,
   isSelected?: boolean,
   name: string,
-  onSelect?: (a: string) => void,
+  onSelect?: (a: string, modifiers: { toggle: boolean, range: boolean }) => void,
   onDelete?: (a: string) => void,
+  onGroup?: (() => void) | undefined,
+  onUngroup?: (paths: string[]) => void,
   dragging?: boolean,
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
 
   const { t } = useTranslation();
+  const isGroup = isFfconcatPath(path);
   const contextMenuTemplate = useMemo(() => [
     { label: t('Remove'), click: () => onDelete?.(path) },
-  ], [t, onDelete, path]);
+    { label: t('Group selected files into one item'), enabled: onGroup != null, click: () => onGroup?.() },
+    ...(isGroup ? [{ label: t('Ungroup'), click: () => onUngroup?.([path]) }] : []),
+  ], [t, onGroup, isGroup, onDelete, path, onUngroup]);
 
   useContextMenu(ref, contextMenuTemplate);
 
@@ -56,7 +62,7 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
   }), [sortable.isDragging, sortable.transform, sortable.transition, dragging, isSelected, isOpen]);
 
   const handleClick = useCallback<MouseEventHandler<HTMLDivElement>>((e) => {
-    onSelect?.(path);
+    onSelect?.(path, { toggle: e.metaKey || e.ctrlKey, range: e.shiftKey });
     e.currentTarget.blur();
   }, [onSelect, path]);
 
@@ -77,7 +83,11 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
       title={path}
       onClick={handleClick}
     >
-      <FaFile style={{ color: isSelected ? primaryTextColor : undefined, flexShrink: 0, fontSize: '1em', marginRight: '.1em' }} />
+      {isGroup ? (
+        <FaLayerGroup title={t('Group of files')} style={{ color: isSelected ? primaryTextColor : undefined, flexShrink: 0, fontSize: '1em', marginRight: '.1em' }} />
+      ) : (
+        <FaFile style={{ color: isSelected ? primaryTextColor : undefined, flexShrink: 0, fontSize: '1em', marginRight: '.1em' }} />
+      )}
       <div style={{ flexShrink: 0, marginRight: '.1em' }}>{index + 1}.</div>
       <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', direction: 'rtl' }}>
         <span style={{ direction: 'ltr', unicodeBidi: 'isolate', display: 'inline-block' }}>{name}</span>

@@ -1,7 +1,7 @@
 // eslint-disable-next-line import-js/no-extraneous-dependencies
 import { describe, expect, test } from 'vitest';
 
-import { getFixChannelLayoutFilter, hasCustomChannelLayout, truncateFileName } from './util.js';
+import { getFixChannelLayoutFilter, getInputArgs, hasCustomChannelLayout, truncateFileName } from './util.js';
 
 describe('hasCustomChannelLayout', () => {
   test('detects layouts that ffmpeg could not express natively', () => {
@@ -64,5 +64,12 @@ describe('truncateFileName', () => {
     expect(truncateFileName('日本語の動画です.mp4', 8, true)).toBe('日…です.mp4');
     expect(truncateFileName('😀😀😀😀.mkv', 16)).toBe('😀…😀.mkv'); // 4 bytes, or 2 code units, per emoji
     expect(truncateFileName('😀😀😀😀.mkv', 10, true)).toBe('😀…😀.mkv');
+  });
+});
+
+describe('getInputArgs', () => {
+  test('reads ffconcat scripts with the concat demuxer and -safe 0, other files plainly', () => {
+    expect(getInputArgs('/a/b.mp4')).toStrictEqual(['-i', '/a/b.mp4']);
+    expect(getInputArgs('/a/group.FFCONCAT')).toStrictEqual(['-f', 'concat', '-safe', '0', '-i', '/a/group.FFCONCAT']);
   });
 });

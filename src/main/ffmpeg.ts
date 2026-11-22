@@ -15,7 +15,7 @@ import type { FFprobeFormat } from '../common/ffprobe.js';
 import isDev from './isDev.js';
 import logger from './logger.js';
 import { parseFfmpegProgressLine } from './progress.js';
-import { formatFfmpegNumber, getFixChannelLayoutFilter, getHwaccelArgs, parseFfprobeDuration } from '../common/util.js';
+import { formatFfmpegNumber, getFixChannelLayoutFilter, getHwaccelArgs, getInputArgs, parseFfprobeDuration } from '../common/util.js';
 import { getFfmpegJpegQuality, parseBlackDetectLine, parseSilenceDetectLine } from './ffmpegUtil.js';
 import { throwIfDisabledNetworking } from './networking.js';
 import { findLoop, loopThumbHeight, loopThumbWidth, maxLoopDetectDuration } from '../common/loopDetect.js';
@@ -221,7 +221,7 @@ export async function renderWaveformPng({ filePath, start, duration, resample, c
 }): Promise<Waveform> {
   const args1 = [
     '-hide_banner',
-    '-i', filePath,
+    ...getInputArgs(filePath),
     '-vn',
     '-map', `0:${streamIndex}`,
     ...(start != null ? ['-ss', String(start)] : []),
@@ -278,7 +278,7 @@ export async function renderWaveformPng({ filePath, start, duration, resample, c
 
 const getInputSeekArgs = ({ filePath, from, to }: { filePath: string, from?: number | undefined, to?: number | undefined }) => [
   ...(from != null ? ['-ss', formatFfmpegNumber(from)] : []),
-  '-i', filePath,
+  ...getInputArgs(filePath),
   ...(from != null && to != null ? ['-t', formatFfmpegNumber(to - from)] : []),
 ];
 
@@ -499,7 +499,7 @@ export async function captureFrames({ from, to, videoPath, outPathTemplate, qual
 }) {
   const args = [
     '-ss', String(from),
-    '-i', videoPath,
+    ...getInputArgs(videoPath),
     ...(to != null ? ['-t', String(Math.max(0, to - from))] : []),
     ...getQualityOpts({ captureFormat, quality }),
     // only apply filter for non-markers
@@ -541,7 +541,7 @@ function getCaptureFrameArgs({ timestamp, videoPath, quality, captureFormat }: {
 }) {
   return [
     '-ss', String(timestamp),
-    '-i', videoPath,
+    ...getInputArgs(videoPath),
     '-frames:v', '1',
     ...getQualityOpts({ captureFormat, quality }),
   ];
@@ -584,7 +584,7 @@ async function readFormatData(filePath: string): Promise<FFprobeFormat> {
   logger.info('readFormatData', filePath);
 
   const { stdout } = await runFfprobe([
-    '-of', 'json', '-show_format', '-i', filePath, '-hide_banner',
+    '-of', 'json', '-show_format', ...getInputArgs(filePath), '-hide_banner',
   ]);
   return JSON.parse(new TextDecoder().decode(stdout)).format;
 }
@@ -721,7 +721,7 @@ export function createMediaSourceProcess({ path, videoStreamIndex, audioStreams,
       '-noautorotate',
     ] : []),
 
-    '-i', path,
+    ...getInputArgs(path),
 
     '-fps_mode', 'passthrough',
 

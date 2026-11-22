@@ -216,9 +216,11 @@ export function getOutFileExtension({ isCustomFormatSelected, outFormat, filePat
     // QuickTime is quirky about the file extension of mov files (has to be .mov)
     // https://github.com/mifi/lossless-cut/issues/1075#issuecomment-1072084286
     const hasMovIncorrectExtension = outFormat === 'mov' && inputExt.toLowerCase() !== '.mov';
+    // an ffconcat script's output is a media file, so it needs the extension of its format
+    const isFfconcat = inputExt.toLowerCase() === '.ffconcat';
 
     // OK, just keep the current extension. Because most other players will not care about the extension
-    if (!hasMovIncorrectExtension) return inputExt;
+    if (!hasMovIncorrectExtension && !isFfconcat) return inputExt;
   }
 
   // user is changing format, must update extension too

@@ -19,6 +19,7 @@ import useTimelineScroll from './hooks/useTimelineScroll';
 import useUserSettingsRoot from './hooks/useUserSettingsRoot';
 import useFfmpegOperations, { maybeMkDeepOutDir, OutputNotWritableError } from './hooks/useFfmpegOperations';
 import type { ReencodeConcatFile } from './hooks/useFfmpegOperations';
+import useBatchFileGroups from './hooks/useBatchFileGroups';
 import useKeyframes from './hooks/useKeyframes';
 import useWaveform from './hooks/useWaveform';
 import useKeyboard from './hooks/useKeyboard';
@@ -1661,10 +1662,23 @@ function App() {
     batchOpenSingleFile(firstSelectedBatchFile);
   }, [batchOpenSingleFile, selectedBatchFiles]);
 
-  const onBatchFileSelect = useCallback((path: string) => {
+  const onBatchFileSelect = useCallback((path: string, { toggle, range }: { toggle?: boolean, range?: boolean } = {}) => {
+    // Ctrl/Cmd-click adds or removes a file, Shift-click selects from the last selected file (e.g. to group them)
+    if (toggle) {
+      setSelectedBatchFiles((existing) => (existing.includes(path) ? existing.filter((p) => p !== path) : [...existing, path]));
+      return;
+    }
+    const anchorIndex = batchFiles.findIndex((f) => f.path === selectedBatchFiles.at(-1));
+    if (range && anchorIndex !== -1) {
+      const index = batchFiles.findIndex((f) => f.path === path);
+      const rangePaths = batchFiles.slice(Math.min(anchorIndex, index), Math.max(anchorIndex, index) + 1).map((f) => f.path);
+      // keep the anchor last, so that the next Shift-click extends from it
+      setSelectedBatchFiles([...rangePaths.filter((p) => p !== selectedBatchFiles.at(-1)), selectedBatchFiles.at(-1)!]);
+      return;
+    }
     if (selectedBatchFiles.includes(path)) batchOpenSingleFile(path);
     else setSelectedBatchFiles([path]);
-  }, [batchOpenSingleFile, selectedBatchFiles]);
+  }, [batchFiles, batchOpenSingleFile, selectedBatchFiles]);
 
   const goToTimecode = useCallback(async () => {
     if (!filePath) return;
@@ -1980,6 +1994,8 @@ function App() {
     setConcatDialogOpen(true);
   }, [batchFiles.length, openFilesDialog]);
 
+  const { groupSelectedBatchFiles, ungroupBatchFiles, ungroupSelectedBatchFiles } = useBatchFileGroups({ batchFiles, setBatchFiles, selectedBatchFiles, setSelectedBatchFiles, filePath, customOutDir, ensureWritableOutDir, workingRef, setWorking, withErrorHandling, showNotification });
+
   const togglePlaySelectedSegments = useCallback(() => togglePlay({ resetPlaybackRate: false, requestPlaybackMode: 'play-selected-segments' }), [togglePlay]);
   const toggleLoopSelectedSegments = useCallback(() => togglePlay({ resetPlaybackRate: false, requestPlaybackMode: 'loop-selected-segments' }), [togglePlay]);
 
@@ -2158,6 +2174,8 @@ function App() {
       convertFormatCurrentFile: () => userHtml5ifyCurrentFile(),
       convertFormatBatch,
       concatBatch,
+      groupBatchFiles: groupSelectedBatchFiles,
+      ungroupBatchFiles: ungroupSelectedBatchFiles,
       toggleKeyframeCutMode: () => toggleKeyframeCut(true),
       toggleCaptureFormat,
       toggleStripAudio,
@@ -2216,7 +2234,7 @@ function App() {
     };
 
     return ret;
-  }, [togglePlaySelectedSegments, toggleLoopSelectedSegments, pause, timelineToggleComfortZoom, captureSnapshot, captureSnapshotAsCoverArt, captureSnapshotToClipboard, setCutStart, setCutEnd, cleanupFilesDialog, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, increaseRotation, jumpCutStart, jumpCutEnd, jumpTimelineStart, jumpTimelineEnd, batchOpenSelectedFile, closeBatch, addSegment, duplicateCurrentSegment, toggleLastCommands, extractCurrentSegmentFramesAsImages, extractSelectedSegmentsFramesAsImages, reorderSegsByStartTime, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, createFixedDurationSegments, createNumSegments, createFixedByteSizedSegments, createRandomSegments, alignSegmentTimesToKeyframes, shuffleSegments, clearSegments, toggleSegmentsList, toggleStreamsSelector, extractAllStreams, convertFormatBatch, concatBatch, toggleCaptureFormat, toggleStripAudio, toggleStripVideo, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, toggleDarkMode, askStartTimeOffset, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, editCurrentSegmentTags, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, tryFixInvalidDuration, tryDecimate, shiftAllSegmentTimes, toggleMuted, copySegmentsToClipboard, handleShowStreamsSelectorClick, openFilesDialog, openDirDialog, toggleSettings, detectBlackScenes, detectSilentScenes, detectSceneChanges, detectLoop, readAllKeyframes, createSegmentsFromKeyframes, toggleWaveformMode, toggleShowThumbnails, toggleShowKeyframes, showIncludeExternalStreamsDialog, toggleFullscreenVideo, selectAllMarkers, selectSegmentsByLabel, selectSegmentsByExpr, labelSelectedSegments, mutateSegmentsByExpr, toggleKeyboardShortcuts, generateOverviewWaveform, checkFileOpened, cutSegments, seekRel, keyboardSeekAccFactor, togglePlay, play, userChangePlaybackRate, goToTimecode, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, seekRelPercent, seekClosestKeyframe, shortStep, jumpSeg, zoomRel, batchFileJump, removeSegment, currentSegIndexSafe, cutSegmentsHistory, labelSegment, onExportPress, userHtml5ifyCurrentFile, toggleKeyframeCut, applyEnabledStreamsFilter, setPlaybackVolume, commandedTimeRef, closeFileWithConfirm, openSendReportDialogWithState]);
+  }, [togglePlaySelectedSegments, toggleLoopSelectedSegments, pause, timelineToggleComfortZoom, captureSnapshot, captureSnapshotAsCoverArt, captureSnapshotToClipboard, setCutStart, setCutEnd, cleanupFilesDialog, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, increaseRotation, jumpCutStart, jumpCutEnd, jumpTimelineStart, jumpTimelineEnd, batchOpenSelectedFile, closeBatch, addSegment, duplicateCurrentSegment, toggleLastCommands, extractCurrentSegmentFramesAsImages, extractSelectedSegmentsFramesAsImages, reorderSegsByStartTime, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, createFixedDurationSegments, createNumSegments, createFixedByteSizedSegments, createRandomSegments, alignSegmentTimesToKeyframes, shuffleSegments, clearSegments, toggleSegmentsList, toggleStreamsSelector, extractAllStreams, convertFormatBatch, concatBatch, groupSelectedBatchFiles, ungroupSelectedBatchFiles, toggleCaptureFormat, toggleStripAudio, toggleStripVideo, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, toggleDarkMode, askStartTimeOffset, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, editCurrentSegmentTags, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, tryFixInvalidDuration, tryDecimate, shiftAllSegmentTimes, toggleMuted, copySegmentsToClipboard, handleShowStreamsSelectorClick, openFilesDialog, openDirDialog, toggleSettings, detectBlackScenes, detectSilentScenes, detectSceneChanges, detectLoop, readAllKeyframes, createSegmentsFromKeyframes, toggleWaveformMode, toggleShowThumbnails, toggleShowKeyframes, showIncludeExternalStreamsDialog, toggleFullscreenVideo, selectAllMarkers, selectSegmentsByLabel, selectSegmentsByExpr, labelSelectedSegments, mutateSegmentsByExpr, toggleKeyboardShortcuts, generateOverviewWaveform, checkFileOpened, cutSegments, seekRel, keyboardSeekAccFactor, togglePlay, play, userChangePlaybackRate, goToTimecode, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, seekRelPercent, seekClosestKeyframe, shortStep, jumpSeg, zoomRel, batchFileJump, removeSegment, currentSegIndexSafe, cutSegmentsHistory, labelSegment, onExportPress, userHtml5ifyCurrentFile, toggleKeyframeCut, applyEnabledStreamsFilter, setPlaybackVolume, commandedTimeRef, closeFileWithConfirm, openSendReportDialogWithState]);
 
   const getKeyboardAction = useCallback((action: MainKeyboardAction) => mainActions[action], [mainActions]);
 
@@ -2570,6 +2588,8 @@ function App() {
                         batchListRemoveFile={batchListRemoveFile}
                         closeBatch={closeBatch}
                         onMergeFilesClick={concatBatch}
+                        onGroupClick={groupSelectedBatchFiles}
+                        onUngroupClick={ungroupBatchFiles}
                         onBatchConvertToSupportedFormatClick={convertFormatBatch}
                         onDrop={handleBatchFilesDrop}
                       />
