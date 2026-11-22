@@ -29,11 +29,11 @@ describe('getConcatProblems', () => {
       file('c', [videoStream, { ...audioStream, codec_name: 'mp3' }]),
     ])).toStrictEqual({
       b: [
-        { type: 'parameter_mismatch', index: 0, key: 'width', values: ['1920', 1280] },
-        { type: 'parameter_mismatch', index: 0, key: 'height', values: ['1080', 720] },
+        { type: 'parameter_mismatch', index: 0, key: 'width', values: [1280, 1920] },
+        { type: 'parameter_mismatch', index: 0, key: 'height', values: [720, 1080] },
       ],
       c: [
-        { type: 'parameter_mismatch', index: 1, key: 'codec_name', values: ['mp3', 'aac'] },
+        { type: 'parameter_mismatch', index: 1, key: 'codec_name', values: ['aac', 'mp3'] },
       ],
     });
   });
