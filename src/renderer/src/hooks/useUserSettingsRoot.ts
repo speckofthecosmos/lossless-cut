@@ -189,6 +189,8 @@ export default function useUserSettingsRoot() {
   useEffect(() => safeSetConfig({ preferStrongColors }), [preferStrongColors]);
   const [batchThumbnailsEnabled, setBatchThumbnailsEnabled] = useState(safeGetConfigInitial('batchThumbnailsEnabled'));
   useEffect(() => safeSetConfig({ batchThumbnailsEnabled }), [batchThumbnailsEnabled]);
+  const [batchAnalysisEnabled, setBatchAnalysisEnabled] = useState(safeGetConfigInitial('batchAnalysisEnabled'));
+  useEffect(() => safeSetConfig({ batchAnalysisEnabled }), [batchAnalysisEnabled]);
   const [outputFileNameMinZeroPadding, setOutputFileNameMinZeroPadding] = useState(safeGetConfigInitial('outputFileNameMinZeroPadding'));
   useEffect(() => safeSetConfig({ outputFileNameMinZeroPadding }), [outputFileNameMinZeroPadding]);
   const [cutFromAdjustmentFrames, setCutFromAdjustmentFrames] = useState(safeGetConfigInitial('cutFromAdjustmentFrames'));
@@ -330,6 +332,8 @@ export default function useUserSettingsRoot() {
     waveformMode,
     thumbnailsEnabled,
     batchThumbnailsEnabled,
+    batchAnalysisEnabled,
+    setBatchAnalysisEnabled,
     keyframesEnabled,
     reducedMotion,
     ffmpegHwaccel,

@@ -3,11 +3,28 @@
 
 import { formatFfmpegNumber } from '../../../common/util';
 
+/** How a part of a group came from its source file */
+export type PartHow = 'copy' | 'reencode-loop' | 'reencode-mismatch' | 'reencode-all';
+
+export interface PartSource {
+  /** The original file */
+  path: string,
+  /** The part of the original file it plays (seconds) */
+  start: number,
+  end: number,
+  /** Whether a repeated loop of the original file was left out */
+  loopRemoved: boolean,
+  /** copied without re-encoding (possibly cut short), or re-encoded: to cut a loop exactly, to match the other files, or because files of this format can only be joined by re-encoding them all */
+  how: PartHow,
+}
+
 export interface FfconcatPart {
   path: string,
   duration?: number | undefined,
   inpoint?: number | undefined,
   outpoint?: number | undefined,
+  /** Only in groups made by LosslessCut */
+  source?: PartSource | undefined,
 }
 
 // Splits a line into words the way FFmpeg reads the script (av_get_token): whitespace separates words,
@@ -42,18 +59,46 @@ function parseNumber(str: string | undefined) {
   return Number.isFinite(num) ? num : undefined;
 }
 
+// Our own groups say where each part comes from (a comment line before the part)
+const partKeyword = '#llc-part';
+const partHows = new Set<string>(['copy', 'reencode-loop', 'reencode-mismatch', 'reencode-all']);
+
+function parsePartSource(path: string, [start, end, loopRemoved, how]: string[]): PartSource | undefined {
+  const startNum = parseNumber(start);
+  const endNum = parseNumber(end);
+  if (startNum == null || endNum == null || how == null || !partHows.has(how)) return undefined;
+  return { path, start: startNum, end: endNum, loopRemoved: loopRemoved === '1', how: how as PartHow };
+}
+
 /** Returns the files of an ffconcat script in order. Paths are as written (minus a `file:` prefix), relative paths are relative to the script's folder */
 export function parseFfconcat(text: string) {
   const parts: FfconcatPart[] = [];
+  let source: PartSource | undefined;
   for (const line of text.split(/\r?\n/)) {
-    const [keyword, arg] = tokenize(line);
+    const [keyword, arg, ...rest] = tokenize(line);
     const lastPart = parts.at(-1);
-    if (keyword === 'file' && arg != null) parts.push({ path: arg.replace(/^file:/, '') });
-    else if (lastPart != null && keyword === 'duration') lastPart.duration = parseNumber(arg);
+    if (keyword === partKeyword && arg != null) {
+      source = parsePartSource(arg, rest);
+    } else if (keyword === 'file' && arg != null) {
+      parts.push({ path: arg.replace(/^file:/, ''), ...(source != null && { source }) });
+      source = undefined;
+    } else if (lastPart != null && keyword === 'duration') lastPart.duration = parseNumber(arg);
     else if (lastPart != null && keyword === 'inpoint') lastPart.inpoint = parseNumber(arg);
     else if (lastPart != null && keyword === 'outpoint') lastPart.outpoint = parseNumber(arg);
   }
   return parts;
+}
+
+// ...and keep their re-encoded parts in a folder of their own, removed with the group
+const cacheKeyword = '#llc-cache';
+
+/** The folder of a group's re-encoded parts, if it has one */
+export function parseFfconcatCacheDir(text: string) {
+  for (const line of text.split(/\r?\n/)) {
+    const [keyword, arg] = tokenize(line);
+    if (keyword === cacheKeyword && arg != null) return arg;
+  }
+  return undefined;
 }
 
 // Our own groups also list the batch list items they were made from (a group can contain a group),
@@ -73,8 +118,9 @@ export function parseFfconcatItems(text: string) {
 const quote = (str: string) => `'${str.replaceAll('\'', String.raw`'\''`)}'`;
 
 /** One file entry of an ffconcat script or a concat list */
-export function formatFfconcatPart({ path, duration, inpoint, outpoint }: FfconcatPart) {
+export function formatFfconcatPart({ path, duration, inpoint, outpoint, source }: FfconcatPart) {
   return [
+    ...(source != null ? [`${partKeyword} ${quote(source.path)} ${formatFfmpegNumber(source.start)} ${formatFfmpegNumber(source.end)} ${source.loopRemoved ? 1 : 0} ${source.how}`] : []),
     // `file:` so that a colon in the path (e.g. a Windows drive letter) isn't taken as a protocol
     `file ${quote(`file:${path}`)}`,
     ...(inpoint != null ? [`inpoint ${formatFfmpegNumber(inpoint)}`] : []),
@@ -85,10 +131,11 @@ export function formatFfconcatPart({ path, duration, inpoint, outpoint }: Ffconc
 }
 
 /** A group's ffconcat script: the files to play in order (absolute paths), and the batch list items it was made from */
-export function formatFfconcat({ parts, items }: { parts: FfconcatPart[], items: string[] }) {
+export function formatFfconcat({ parts, items, cacheDir }: { parts: FfconcatPart[], items: string[], cacheDir?: string | undefined }) {
   return [
     'ffconcat version 1.0',
     ...items.map((item) => `${itemKeyword} ${quote(item)}`),
+    ...(cacheDir != null ? [`${cacheKeyword} ${quote(cacheDir)}`] : []),
     ...parts.map((part) => formatFfconcatPart(part)),
     '',
   ].join('\n');

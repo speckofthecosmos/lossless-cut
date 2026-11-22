@@ -654,6 +654,10 @@ const KeyboardShortcuts = memo(({
         name: t('Group selected files into one item'),
         category: batchFilesCategory,
       },
+      openAsSeries: {
+        name: t('Open as a series (the selected files, or all files)'),
+        category: batchFilesCategory,
+      },
       ungroupBatchFiles: {
         name: t('Ungroup selected groups'),
         category: batchFilesCategory,

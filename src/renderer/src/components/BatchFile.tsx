@@ -1,15 +1,15 @@
 import type { CSSProperties, MouseEventHandler } from 'react';
 import { memo, useRef, useMemo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FaFile, FaLayerGroup, FaTimes } from 'react-icons/fa';
+import { FaExclamationTriangle, FaFile, FaLayerGroup, FaRedo, FaTimes } from 'react-icons/fa';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
 import useContextMenu from '../hooks/useContextMenu';
-import { dangerColor, primaryColor, primaryTextColor } from '../colors';
+import { dangerColor, primaryColor, primaryTextColor, warningColor } from '../colors';
 import { isFfconcatPath } from '../../../common/util';
 
-function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, onGroup, onUngroup, dragging, showThumbnail, thumbnailUrl, onThumbnailVisible, onThumbnailHidden }: {
+function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, onGroup, onUngroup, dragging, showThumbnail, thumbnailUrl, onThumbnailVisible, onThumbnailHidden, info }: {
   path: string,
   index: number,
   isOpen?: boolean,
@@ -20,6 +20,8 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
   onGroup?: (() => void) | undefined,
   onUngroup?: (paths: string[]) => void,
   dragging?: boolean,
+  /** What was found about the file (see BatchFilesList) */
+  info?: { tooltip: string, subtitle?: string | undefined, loop: boolean, mismatch: boolean } | undefined,
   showThumbnail?: boolean,
   thumbnailUrl?: string | undefined,
   onThumbnailVisible?: (a: string) => void,
@@ -100,7 +102,7 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
       role="button"
       tabIndex={-1}
       style={style}
-      title={path}
+      title={info?.tooltip ? `${path}\n${info.tooltip}` : path}
       onClick={handleClick}
     >
       {showThumbnail ? (
@@ -119,7 +121,10 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
       <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', direction: 'rtl' }}>
         <span style={{ direction: 'ltr', unicodeBidi: 'isolate', display: 'inline-block' }}>{name}</span>
       </div>
+      {info?.subtitle != null && <div style={{ flexShrink: 0, marginLeft: '.4em', color: 'var(--gray-11)', fontSize: '.9em' }}>{info.subtitle}</div>}
       <div style={{ flexGrow: 1 }} />
+      {info?.loop && <FaRedo aria-label={t('Repeated loop')} style={{ flexShrink: 0, fontSize: '.8em', marginLeft: '.3em', color: 'var(--gray-11)' }} />}
+      {info?.mismatch && <FaExclamationTriangle aria-label={t('Doesn\'t match the rest')} style={{ flexShrink: 0, fontSize: '.8em', marginLeft: '.3em', color: warningColor }} />}
       {onDelete && <FaTimes style={{ color: dangerColor, fontSize: '.9em', marginRight: '-.3em', flexShrink: 0, cursor: 'pointer', padding: '.3em' }} role="button" onClick={handleDeleteClick} />}
     </div>
   );

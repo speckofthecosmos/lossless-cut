@@ -475,6 +475,51 @@ export async function detectLoop({ filePath, streamId, fps, onProgress, from, to
   };
 }
 
+/**
+Reads what is needed to put a clip in a series (see `orderSeries`) and to leave out a repeated loop (see `findLoop`):
+tiny greyscale thumbnails of the frames that are kept, at `fps`. Clips longer than `maxLoopDetectDuration` are not searched for a loop,
+and only their first and last second are read.
+*/
+export async function analyzeClip({ filePath, streamId, fps, duration, ffmpegHwaccel }: {
+  filePath: string,
+  streamId: number,
+  fps: number,
+  duration: number,
+  ffmpegHwaccel: FfmpegHwAccel,
+}) {
+  const thumbPixels = loopThumbWidth * loopThumbHeight;
+  const readThumbs = async (from: number, to: number) => {
+    const { stdout } = await runFfmpegProcess([
+      '-hide_banner',
+      ...getHwaccelArgs(ffmpegHwaccel),
+      ...getInputSeekArgs({ filePath, from, to }),
+      '-map', `0:${streamId}`,
+      // fps filter, so that frame n is at n / fps also for variable frame rate video
+      '-filter:v', `fps=${fps},scale=${loopThumbWidth}:${loopThumbHeight},format=gray`,
+      '-f', 'rawvideo', '-',
+    ]);
+    return stdout;
+  };
+
+  if (duration > maxLoopDetectDuration) {
+    const head = await readThumbs(0, Math.min(1, duration));
+    const tail = await readThumbs(Math.max(0, duration - 1), duration);
+    return { loopChecked: false, loopLength: undefined, keepRanges: undefined, thumbs: Buffer.concat([head, tail]) };
+  }
+
+  const frames = await readThumbs(0, duration);
+  const loop = findLoop(frames, fps);
+  if (loop == null) return { loopChecked: true, loopLength: undefined, keepRanges: undefined, thumbs: frames };
+  // the frames as they will be played: the kept ranges in order
+  const thumbs = Buffer.concat(loop.ranges.map(([start, end]) => frames.subarray(start * thumbPixels, end * thumbPixels)));
+  return {
+    loopChecked: true,
+    loopLength: loop.periodFrames / fps,
+    keepRanges: loop.ranges.map(([start, end]) => ({ start: start / fps, end: end / fps })),
+    thumbs,
+  };
+}
+
 function getQualityOpts({ captureFormat, quality }: { captureFormat: CaptureFormat, quality: number }) {
   if (captureFormat === 'jpeg') return ['-q:v', String(getFfmpegJpegQuality(quality))];
   if (captureFormat === 'webp') return ['-q:v', String(Math.max(0, Math.min(100, Math.round(quality * 100))))];

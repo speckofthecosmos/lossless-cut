@@ -172,6 +172,7 @@ const defaults: Config = {
   waveformMode: undefined,
   thumbnailsEnabled: false,
   batchThumbnailsEnabled: true,
+  batchAnalysisEnabled: true,
   keyframesEnabled: true,
   reducedMotion: 'user',
   ffmpegHwaccel: 'none',

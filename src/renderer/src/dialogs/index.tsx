@@ -119,7 +119,7 @@ export async function askForFfPath(defaultPath?: string | undefined) {
   return (filePaths?.length === 1) ? filePaths[0] : undefined;
 }
 
-export type OpenFileResponse = 'open' | 'project' | 'tracks' | 'subtitles' | 'addToBatch' | 'mergeWithCurrentFile';
+export type OpenFileResponse = 'open' | 'project' | 'tracks' | 'subtitles' | 'addToBatch' | 'mergeWithCurrentFile' | 'openAsSeries';
 
 export async function askForFileOpenAction(inputOptions: [OpenFileResponse, string][]) {
   let value: OpenFileResponse | undefined;

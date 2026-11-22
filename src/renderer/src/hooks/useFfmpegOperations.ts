@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import sum from 'lodash/sum';
+import uniqBy from 'lodash/uniqBy';
 import pMap from 'p-map';
 import invariant from 'tiny-invariant';
 import i18n from 'i18next';
@@ -8,7 +9,7 @@ import { getSuffixedOutPath, transferTimestamps, getOutFileExtension, getOutDir,
 import { isCuttingStart, isCuttingEnd, runFfmpegWithProgress, getFfCommandLine, getDuration, createChaptersFromSegments, readFileFfprobeMeta, getExperimentalArgs, getVideoTimescaleArgs, logStdoutStderr, runFfmpegConcat, RefuseOverwriteError, runFfmpeg, readFfconcatParts } from '../ffmpeg';
 import type { FileFfprobeMeta } from '../ffmpeg';
 import { flacEncodeArgs, getEffectiveAvoidNegativeTs, getKeyframeCutSeekCompensation, getMapStreamsArgs, getStreamIdsToCopy, isCopyingOnlyAudioStreams, isCropActive, isAspectRatioActive, getRealVideoStreams, getAudioStreams } from '../util/streams';
-import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment } from '../util/concat';
+import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment, getLosslessEndTrim } from '../util/concat';
 import { needsSmartCut, getCodecParams } from '../smartcut';
 import { getGuaranteedSegments, isDurationValid } from '../segments';
 import type { FFprobeStream } from '../../../common/ffprobe';
@@ -19,12 +20,24 @@ import type { LossyMode } from '../../../main';
 import { UserFacingError } from '../../errors';
 import mainApi from '../mainApi';
 import { formatFfmpegNumber, getFixChannelLayoutFilter, getHwaccelArgs, getInputArgs, hasCustomChannelLayout, isFfconcatPath, parseFfprobeDuration } from '../../../common/util';
-import type { FfconcatPart } from '../util/ffconcat';
+import type { FfconcatPart, PartHow } from '../util/ffconcat';
 import { formatFfconcatPart } from '../util/ffconcat';
-import { join, resolve, dirname, extname } from '../util/path';
+import { join, resolve, dirname, extname, basename } from '../util/path';
 
 const { writeFile, mkdir, rm, access, constants: { W_OK } } = window.require('node:fs/promises');
 
+
+/** A piece of a file for a group of files (see prepareConcatPieces) */
+export interface ConcatPiece {
+  path: string,
+  ffprobeMeta: FileFfprobeMeta,
+  /** Only this part of the file (seconds) */
+  trim?: { start: number, end: number } | undefined,
+  /** Stop reading the file here (seconds, concat demuxer outpoint): the file is already cut short like this */
+  outpoint?: number | undefined,
+  /** Where the piece comes from originally (kept in the group file, for telling the user and for ungrouping) */
+  source?: { path: string, start: number, end: number, loopRemoved: boolean } | undefined,
+}
 
 /** A file of a re-encoded merge */
 export interface ReencodeConcatFile {
@@ -382,6 +395,120 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     });
     return { haveExcludedStreams };
   }, [appendFfmpegCommandLog, concatFiles, lossyMode, shouldSkipExistingFile]);
+
+  // Turns pieces of files into a list of whole files that can be played or joined back to back with stream copy (an ffconcat list):
+  // a whole file that matches the others (the most common format) is used as it is, a piece that only cuts off the end of a file
+  // without B-frames is the file with an outpoint, and anything else (a file that doesn't match, a piece cut out of the middle, B-frames)
+  // is re-encoded to match, exactly, into `tmpDir` (with H.264 in MP4/MOV only those; otherwise all, see getConcatReencodePlan).
+  // `copyWhole`: the files are already known to join (e.g. the parts of a group), so whole files are always used as they are.
+  const prepareConcatPieces = useCallback(async ({ pieces, tmpDir, copyWhole, onProgress }: {
+    pieces: ConcatPiece[],
+    tmpDir: string,
+    copyWhole: boolean,
+    onProgress: (a: number) => void,
+  }) => {
+    const fileEntries = uniqBy(pieces, 'path').map((piece) => [piece.path, piece] as const);
+    const referenceIndex = getConcatReferenceIndex(fileEntries);
+    const problems = copyWhole ? {} : getConcatProblems(fileEntries, referenceIndex);
+    const plan = getConcatReencodePlan({ files: fileEntries, problems, referenceIndex, outFormat: 'mp4', lossyMode: false });
+    const referenceFile = fileEntries[referenceIndex]![1];
+
+    const decisions = pieces.map((piece) => {
+      const isWhole = piece.trim == null;
+      const matches = !plan.reencodeAll && problems[piece.path] == null;
+      if (isWhole && (copyWhole || matches)) return { how: 'copy' as const, outpoint: piece.outpoint };
+      if (!isWhole && matches) {
+        const endTrim = getLosslessEndTrim(piece.ffprobeMeta.streams, [piece.trim!]);
+        if (endTrim != null && (piece.outpoint == null || endTrim <= piece.outpoint)) return { how: 'copy' as const, outpoint: endTrim };
+      }
+      let how: PartHow = 'reencode-loop';
+      if (problems[piece.path] != null) how = 'reencode-mismatch';
+      else if (plan.reencodeAll && isWhole) how = 'reencode-all';
+      return { how, outpoint: undefined };
+    });
+
+    // the encoder: like smart cut, the reference file's codec; libx264 when only some files are re-encoded (see getConcatReencodePlan)
+    let videoEncoder: { codec: string, bitrate: number } | undefined;
+    const [videoStream] = getRealVideoStreams(referenceFile.ffprobeMeta.streams);
+    if (videoStream != null) {
+      const { videoCodec, videoBitrate } = await getCodecParams({ path: referenceFile.path, fileDuration: parseFfprobeDuration(referenceFile.ffprobeMeta.format.duration), streams: [videoStream] });
+      videoEncoder = { codec: plan.reencodeAll ? videoCodec : 'libx264', bitrate: videoBitrate };
+    }
+    const inputs = pieces.map((piece) => ({ ...getConcatInput(piece), trim: piece.trim }));
+    const target = getConcatReencodeTarget({ inputs: [getConcatInput(referenceFile), ...inputs], videoEncoder });
+
+    const reencodeIndexes = decisions.flatMap((decision, i) => (decision.how !== 'copy' ? [i] : []));
+    const segmentDurations = inputs.map((input) => getConcatSegment({ input, target }).duration);
+    const reencodeDuration = sum(reencodeIndexes.map((i) => segmentDurations[i]!)) || 1;
+    const progresses = inputs.map(() => 0);
+    if (reencodeIndexes.length > 0) await mkdir(tmpDir, { recursive: true });
+
+    const reencodedPaths = new Map(await pMap(reencodeIndexes, async (i) => {
+      const input = inputs[i]!;
+      const name = basename(input.path).replace(/\.[^.]*$/, '');
+      const tmpPath = join(tmpDir, `${String(i).padStart(5, '0')}-${name}.${plan.reencodeAll ? 'mkv' : 'mp4'}`);
+      const ffmpegArgs = getConcatReencodeInputArgs({ input, target, outPath: tmpPath, matchReference: plan.reencodeAll ? undefined : plan.matchReference });
+      appendFfmpegCommandLog(ffmpegArgs);
+      await runFfmpegWithProgress({
+        ffmpegArgs,
+        duration: segmentDurations[i],
+        onProgress: (progress) => {
+          progresses[i] = progress;
+          onProgress(sum(progresses.map((p, j) => p * segmentDurations[j]!)) / reencodeDuration);
+        },
+      });
+      return [i, tmpPath] as const;
+    }, { concurrency: 2 }));
+
+    const entries: FfconcatPart[] = pieces.map((piece, i) => {
+      const { how, outpoint } = decisions[i]!;
+      const fileDuration = parseFfprobeDuration(piece.ffprobeMeta.format.duration) ?? 0;
+      const reencodedPath = reencodedPaths.get(i);
+      return {
+        path: reencodedPath ?? piece.path,
+        duration: reencodedPath != null ? segmentDurations[i] : Math.min(fileDuration, outpoint ?? Infinity),
+        ...(reencodedPath == null && outpoint != null && { outpoint }),
+        ...(piece.source != null && { source: { ...piece.source, how } }),
+      };
+    });
+    return { entries, target, plan };
+  }, [appendFfmpegCommandLog]);
+
+  // Exports pieces of the parts of a group (e.g. the segments of an opened series, in their order) as one file: the parts that are
+  // used whole are stream copied, pieces cut out of a part are re-encoded exactly (or end-trimmed losslessly), and the audio is encoded once
+  const exportGroupPieces = useCallback(async ({ pieces, outPath, outFormat, chapters, onProgress, ...rest }: {
+    pieces: ConcatPiece[],
+    outPath: string,
+    outFormat: string | undefined,
+    chapters: Chapter[] | undefined,
+    onProgress: (a: number) => void,
+  } & Pick<Parameters<typeof concatFiles>[0], 'ffmpegExperimental' | 'preserveMovData' | 'movFastStart' | 'preserveMetadataOnMerge'>) => {
+    const [firstPiece] = pieces;
+    invariant(firstPiece != null);
+    if (await shouldSkipExistingFile(outPath)) return;
+    const outDir = dirname(outPath);
+    const tmpDir = join(outDir, `llc-export-${Date.now()}`);
+    try {
+      const reencodeShare = pieces.some((piece) => piece.trim != null) ? 0.5 : 0;
+      const { entries, target, plan } = await prepareConcatPieces({ pieces, tmpDir, copyWhole: true, onProgress: (p) => onProgress(p * reencodeShare) });
+      await concatFiles({
+        ...rest,
+        paths: entries.map((entry) => entry.path),
+        outpoints: entries.map((entry) => entry.outpoint),
+        outDir,
+        outPath,
+        outFormat,
+        chapters,
+        metadataFromPath: firstPiece.source?.path ?? firstPiece.path,
+        includeAllStreams: false,
+        streams: firstPiece.ffprobeMeta.streams,
+        mapStreamsArgs: getConcatReencodeOutputArgs(target, { resyncAudio: !plan.reencodeAll, outFormat }),
+        onProgress: (p) => onProgress(reencodeShare + p * (1 - reencodeShare)),
+      });
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true }).catch((err: unknown) => console.error('Failed to delete', tmpDir, err));
+    }
+  }, [concatFiles, prepareConcatPieces, shouldSkipExistingFile]);
 
   const losslessCutSingle = useCallback(async ({
     keyframeCut: ssBeforeInput, avoidNegativeTs, copyFileStreams, cutFrom, cutTo, chaptersPath, onProgress, outPath,
@@ -1287,7 +1414,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
   }, [extractAttachmentStreams, extractNonAttachmentStreams, filePath]);
 
   return {
-    cutMultiple, concatFiles, reencodeConcatFiles, html5ify, html5ifyDummy, fixInvalidDuration, decimate, concatCutSegments, extractStreams, tryDeleteFiles,
+    cutMultiple, concatFiles, reencodeConcatFiles, prepareConcatPieces, exportGroupPieces, html5ify, html5ifyDummy, fixInvalidDuration, decimate, concatCutSegments, extractStreams, tryDeleteFiles,
   };
 }
 

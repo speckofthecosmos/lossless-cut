@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import { formatFfconcat, formatFfconcatPart, parseFfconcat, parseFfconcatItems } from './ffconcat';
+import { formatFfconcat, formatFfconcatPart, parseFfconcat, parseFfconcatCacheDir, parseFfconcatItems } from './ffconcat';
 
 
 describe('parseFfconcat', () => {
@@ -73,5 +73,24 @@ describe('formatFfconcat', () => {
 
   test('scripts not made by LosslessCut have no items', () => {
     expect(parseFfconcatItems('ffconcat version 1.0\n# a comment\nfile a.mp4\n')).toBeUndefined();
+  });
+});
+
+describe('group part sources and cache folder', () => {
+  test('round trip', () => {
+    const parts = [
+      { path: '/cache/00001.mp4', duration: 2, source: { path: '/clips/a b.mp4', start: 0.5, end: 2.5, loopRemoved: true, how: 'reencode-loop' as const } },
+      { path: '/clips/c.mp4', duration: 1.5, outpoint: 1.499999, source: { path: '/clips/c.mp4', start: 0, end: 1.5, loopRemoved: true, how: 'copy' as const } },
+      { path: '/clips/d.mp4', duration: 3 },
+    ];
+    const text = formatFfconcat({ parts, items: ['/clips/a b.mp4'], cacheDir: '/cache' });
+    expect(text).toContain("#llc-part '/clips/a b.mp4' 0.500000 2.500000 1 reencode-loop\nfile 'file:/cache/00001.mp4'");
+    expect(parseFfconcat(text)).toStrictEqual(parts.map((part) => ({ ...part, outpoint: part.outpoint != null ? 1.499999 : undefined, duration: part.duration })).map(({ outpoint, ...rest }) => (outpoint != null ? { ...rest, outpoint } : rest)));
+    expect(parseFfconcatCacheDir(text)).toBe('/cache');
+  });
+
+  test('an unknown part comment is ignored', () => {
+    expect(parseFfconcat("#llc-part '/a.mp4' 0 1 0 sideways\nfile b.mp4")).toStrictEqual([{ path: 'b.mp4' }]);
+    expect(parseFfconcatCacheDir('file b.mp4')).toBeUndefined();
   });
 });
