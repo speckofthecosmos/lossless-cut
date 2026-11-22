@@ -358,19 +358,23 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
       name: 'loop',
       workingText: i18n.t('Detecting repeated loop'),
       errorText: i18n.t('Failed to detect repeated loop'),
-      fn: async (onSegmentDetected) => {
+      fn: async () => {
         const { ffmpegArgs, loopLength, keepRanges } = await ffmpegDetectLoop({ filePath, streamId: activeVideoStreamIndex, fps, onProgress: setProgress, from: start, to: end, ffmpegHwaccel });
         if (loopLength == null) {
           getSwal().toast.fire({ icon: 'info', title: i18n.t('No repeated loop found') });
         } else {
-          deleteCurrentCutSeg();
-          keepRanges.forEach((range) => onSegmentDetected(range));
-          getSwal().toast.fire({ icon: 'success', title: i18n.t('Found a loop of {{seconds}} seconds. The new segments keep one pass, in play order. Lossless cuts start at the keyframe before each segment start, so the export can include some of the repeated footage.', { seconds: loopLength.toFixed(2) }), timer: undefined, showConfirmButton: true });
+          // all at once, so that one undo restores the previous segments (the initial segment is replaced anyway)
+          if (!currentCutSeg?.initial) deleteCurrentCutSeg();
+          loadCutSegments({ segments: keepRanges, append: true, getNextCurrentSegIndex: (edl) => edl.length - keepRanges.length, clampDuration: fileDuration });
+          seekAbs(keepRanges[0]!.start);
+          const seconds = loopLength.toFixed(2);
+          const title = i18n.t(keepRanges.length > 1 ? 'Found a loop of {{seconds}} seconds. Export with "Merge cuts" to get one pass of it.' : 'Found a loop of {{seconds}} seconds. Export the segment to get one pass of it.', { seconds });
+          getSwal().toast.fire({ icon: 'success', title });
         }
         return { ffmpegArgs };
       },
     });
-  }, [activeVideoStreamIndex, currentCutSegOrWholeTimeline, deleteCurrentCutSeg, detectSegments, ffmpegHwaccel, filePath, setProgress, videoStream]);
+  }, [activeVideoStreamIndex, currentCutSeg, currentCutSegOrWholeTimeline, deleteCurrentCutSeg, detectSegments, ffmpegHwaccel, fileDuration, filePath, loadCutSegments, seekAbs, setProgress, videoStream]);
 
   const createSegmentsFromKeyframes = useCallback(async () => {
     const { start, end } = currentCutSegOrWholeTimeline;

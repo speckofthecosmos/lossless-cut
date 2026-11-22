@@ -27,7 +27,7 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 - Segments, and markers (segments without an end)
 - Divide the timeline into segments of a length, a file size (X MB) or a number of segments, or randomized segments
 - Detect black scenes, silent audio and scene changes, and create segments from them
-- Detect a repeated loop (for example a clip saved from a social media app that plays the same few seconds two or three times) and create segments that keep one pass, in play order, to export merged. Clips or segments up to 60 seconds are searched. Lossless cuts start at the keyframe before each segment start, so the export can include some of the repeated footage; for an exact result use smart cut
+- Detect a repeated loop (for example a clip saved from a social media app that plays the same few seconds two or three times) and create segments that keep one pass, in play order, to export merged. Clips or segments up to 60 seconds are searched. Lossless cuts aren't frame-exact (they start at the keyframe before each segment, and can end a frame or two late), so the export can include some of the repeated footage
 - Create segments from keyframes, and from the file's chapters
 - Invert, split, duplicate, shift, shuffle and combine segments, fill the gaps between them, and align them to keyframes
 - Give segments labels and tags
