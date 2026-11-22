@@ -40,8 +40,8 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 ## Merging
 
 - Lossless merge/concatenation of files with identical codec parameters (for example from the same camera)
-- Checks that the files are compatible before merging (codec parameters, rotation and missing tracks)
-- Optionally re-encode files that don't match (different codecs, resolution, frame rate, rotation etc.), for example clips from different phones and cameras. Files that match are still merged losslessly
+- Checks that the files are compatible before merging (codec parameters, rotation, missing tracks and frames hidden by an edit list), compared with the most common format among the files
+- Optionally re-encode the files that don't match the others (different codecs, resolution, frame rate, rotation etc.), for example clips from different phones and cameras. With H.264 in MP4/MOV only the odd files are re-encoded and the rest are copied without re-encoding; otherwise all files are re-encoded. When all files match, they are merged losslessly
 - Optionally create chapters from the merged files
 
 ## Tracks

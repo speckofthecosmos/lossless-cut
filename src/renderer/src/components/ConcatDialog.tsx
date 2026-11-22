@@ -25,7 +25,9 @@ import HighlightedText from './HighlightedText';
 import type { FileStats } from '../types';
 import OutDirSelector from './OutDirSelector';
 import { basename } from '../util/path';
-import { getConcatProblems } from '../util/concat';
+import { getConcatProblems, getConcatReencodePlan, getConcatReferenceIndex } from '../util/concat';
+import type { ConcatReencodePlan } from '../util/concat';
+import type { LossyMode } from '../../../main';
 
 
 const rowStyle: CSSProperties = {
@@ -38,7 +40,7 @@ function Alert({ text }: { text: string }) {
   );
 }
 
-function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMergedFileTemplate, generateMergedFileNames, onConcat, alwaysConcatMultipleFiles, setAlwaysConcatMultipleFiles, fileFormat, setFileFormat, detectedFileFormat, setDetectedFileFormat, onOutputFormatUserChange }: {
+function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMergedFileTemplate, generateMergedFileNames, onConcat, alwaysConcatMultipleFiles, setAlwaysConcatMultipleFiles, fileFormat, setFileFormat, detectedFileFormat, setDetectedFileFormat, onOutputFormatUserChange, lossyMode }: {
   isShown: boolean,
   onHide: () => void,
   paths: string[],
@@ -52,6 +54,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
   detectedFileFormat: string | undefined,
   setDetectedFileFormat: Dispatch<SetStateAction<string | undefined>>,
   onOutputFormatUserChange: (newFormat: string) => void,
+  lossyMode?: LossyMode | undefined,
 }) {
   const { t } = useTranslation();
   const { preserveMovData, setPreserveMovData, segmentsToChapters, setSegmentsToChapters, preserveMetadataOnMerge, setPreserveMetadataOnMerge, customOutDir, simpleMode, setMergedFileTemplate: setStoredMergedFileTemplate, outFormatLocked } = useUserSettings();
@@ -125,13 +128,36 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
     return filtered.length === paths.length ? filtered : undefined;
   }, [allFilesMeta, paths]);
 
-  const problemsByFile = useMemo(() => (matchingFilesMeta ? getConcatProblems(matchingFilesMeta) : {}), [matchingFilesMeta]);
+  // compare with the most common format, so that one odd file doesn't make all the others look mismatched
+  const referenceIndex = useMemo(() => (matchingFilesMeta ? getConcatReferenceIndex(matchingFilesMeta) : 0), [matchingFilesMeta]);
+  const problemsByFile = useMemo(() => (matchingFilesMeta ? getConcatProblems(matchingFilesMeta, referenceIndex) : {}), [matchingFilesMeta, referenceIndex]);
 
   const reencodeFiles = useMemo(() => (
     reencodeOnMismatch && matchingFilesMeta != null && Object.values(problemsByFile).length > 0
       ? matchingFilesMeta.map(([path, { ffprobeMeta }]) => ({ path, ffprobeMeta }))
       : undefined
   ), [matchingFilesMeta, problemsByFile, reencodeOnMismatch]);
+
+  const reencodePlan = useMemo(() => (reencodeFiles != null && matchingFilesMeta != null
+    ? getConcatReencodePlan({ files: matchingFilesMeta, problems: problemsByFile, referenceIndex, outFormat: fileFormat, lossyMode: lossyMode != null })
+    : undefined), [fileFormat, lossyMode, matchingFilesMeta, problemsByFile, reencodeFiles, referenceIndex]);
+
+  const reencodeText = useMemo(() => {
+    if (reencodePlan == null) return undefined;
+    const fileCount = paths.length;
+    if (!reencodePlan.reencodeAll) {
+      return t('{{reencodeCount}} of {{fileCount}} files don\'t match the most common format and will be re-encoded to match it. The other files are copied without re-encoding. The audio is re-encoded once for the whole merged file.', { reencodeCount: reencodePlan.reencodePaths.length, fileCount });
+    }
+    const reasons: Record<Extract<ConcatReencodePlan, { reencodeAll: true }>['reason'], string> = {
+      notH264: t('All {{fileCount}} files will be re-encoded, because only H.264 video can be partly re-encoded.', { fileCount }),
+      outFormat: t('All {{fileCount}} files will be re-encoded, because files can only be partly re-encoded when the output format is MP4 or MOV.', { fileCount }),
+      rotation: t('All {{fileCount}} files will be re-encoded, because the most common format is rotated or has non-square pixels.', { fileCount }),
+      audioCodec: t('All {{fileCount}} files will be re-encoded, because the audio of the most common format is not AAC.', { fileCount }),
+      streamLayout: t('All {{fileCount}} files will be re-encoded, because the tracks of the most common format are not in the usual order (video, then audio).', { fileCount }),
+      lossyMode: t('All {{fileCount}} files will be re-encoded, because lossy mode is enabled.', { fileCount }),
+    };
+    return reasons[reencodePlan.reason];
+  }, [paths.length, reencodePlan, t]);
 
   useEffect(() => {
     if (!isShown) return undefined;
@@ -263,6 +289,14 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
                                       </>
                                     )}
 
+                                    {problem.type === 'hidden_frames' && (
+                                      <>
+                                        <Table.Cell />
+                                        <Table.Cell />
+                                        <Table.Cell style={{ color: dangerColor, fontWeight: 'bold' }}>{t('Has frames that its edit list hides')}</Table.Cell>
+                                      </>
+                                    )}
+
                                     {problem.type === 'parameter_mismatch' && (
                                       <>
                                         <Table.Cell style={{ marginRight: '1em' }}>{problem.key}</Table.Cell>
@@ -306,8 +340,8 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
           )}
 
           <div style={{ minHeight: '2.7em' }}>
-            {reencodeFiles != null ? (
-              <Alert text={t('The files don\'t match, so they will all be re-encoded to match the first file. This is not lossless and takes longer. Only the first video and audio track of each file will be included.')} />
+            {reencodeText != null ? (
+              <Alert text={`${reencodeText} ${t('This is not lossless and takes longer. Only the first video and audio track of each file will be included.')}`} />
             ) : checkCompatibility && (!matchingFilesMeta || Object.values(problemsByFile).length > 0) && (
               <Alert text={t('A mismatch was detected in at least one file. You may proceed, but the resulting file might not be playable.')} />
             )}
@@ -344,7 +378,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
                   <Checkbox checked={includeAllStreams} onCheckedChange={(checked) => setIncludeAllStreams(checked === true)} label={`${t('Include all tracks?')} - ${t('If this is checked, all audio/video/subtitle/data tracks will be included. This may not always work for all file types. If not checked, only default streams will be included.')}`} />
 
-                  <Checkbox checked={reencodeOnMismatch} onCheckedChange={(checked) => setReencodeOnMismatch(checked === true)} label={`${t('Re-encode files that don\'t match?')} - ${t('If the files have different codecs or codec parameters (resolution, frame rate etc.), re-encode them all to match the first file instead of merging them losslessly. This is slower and not lossless. Files that match are always merged losslessly.')}`} />
+                  <Checkbox checked={reencodeOnMismatch} onCheckedChange={(checked) => setReencodeOnMismatch(checked === true)} label={`${t('Re-encode files that don\'t match?')} - ${t('If the files have different codecs or codec parameters (resolution, frame rate etc.), re-encode the files that don\'t match the most common format instead of merging them losslessly. This is slower and not lossless. If all files match, they are merged losslessly.')}`} />
 
                   <Checkbox checked={preserveMetadataOnMerge} onCheckedChange={(checked) => setPreserveMetadataOnMerge(checked === true)} label={t('Preserve original metadata when merging? (slow)')} />
 
