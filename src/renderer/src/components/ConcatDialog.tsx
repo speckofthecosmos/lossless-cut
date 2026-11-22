@@ -25,7 +25,9 @@ import HighlightedText from './HighlightedText';
 import type { FileStats } from '../types';
 import OutDirSelector from './OutDirSelector';
 import { basename } from '../util/path';
-import { getConcatProblems } from '../util/concat';
+import { getConcatProblems, getConcatReencodePlan, getConcatReferenceIndex } from '../util/concat';
+import type { ConcatReencodePlan } from '../util/concat';
+import type { LossyMode } from '../../../main';
 import type { ReencodeConcatFile } from '../hooks/useFfmpegOperations';
 import { maxLoopDetectDuration } from '../../../common/loopDetect';
 import { parseFfprobeDuration } from '../../../common/util';
@@ -41,7 +43,7 @@ function Alert({ text }: { text: string }) {
   );
 }
 
-function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMergedFileTemplate, generateMergedFileNames, onConcat, alwaysConcatMultipleFiles, setAlwaysConcatMultipleFiles, fileFormat, setFileFormat, detectedFileFormat, setDetectedFileFormat, onOutputFormatUserChange }: {
+function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMergedFileTemplate, generateMergedFileNames, onConcat, alwaysConcatMultipleFiles, setAlwaysConcatMultipleFiles, fileFormat, setFileFormat, detectedFileFormat, setDetectedFileFormat, onOutputFormatUserChange, lossyMode }: {
   isShown: boolean,
   onHide: () => void,
   paths: string[],
@@ -55,6 +57,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
   detectedFileFormat: string | undefined,
   setDetectedFileFormat: Dispatch<SetStateAction<string | undefined>>,
   onOutputFormatUserChange: (newFormat: string) => void,
+  lossyMode?: LossyMode | undefined,
 }) {
   const { t } = useTranslation();
   const { preserveMovData, setPreserveMovData, segmentsToChapters, setSegmentsToChapters, preserveMetadataOnMerge, setPreserveMetadataOnMerge, customOutDir, simpleMode, setMergedFileTemplate: setStoredMergedFileTemplate, outFormatLocked, ffmpegHwaccel } = useUserSettings();
@@ -132,13 +135,15 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
     return filtered.length === paths.length ? filtered : undefined;
   }, [allFilesMeta, paths]);
 
-  const problemsByFile = useMemo(() => (matchingFilesMeta ? getConcatProblems(matchingFilesMeta) : {}), [matchingFilesMeta]);
+  // compare with the most common format, so that one odd file doesn't make all the others look mismatched
+  const referenceIndex = useMemo(() => (matchingFilesMeta ? getConcatReferenceIndex(matchingFilesMeta) : 0), [matchingFilesMeta]);
+  const problemsByFile = useMemo(() => (matchingFilesMeta ? getConcatProblems(matchingFilesMeta, referenceIndex) : {}), [matchingFilesMeta, referenceIndex]);
 
   const numLoopsChecked = paths.filter((path) => loopsByPath[path] !== undefined).length;
   const detectingLoops = removeLoops && numLoopsChecked < paths.length;
   const numLoopsFound = removeLoops ? paths.filter((path) => loopsByPath[path] != null).length : 0;
 
-  // cutting out loops needs exact cuts, so then all files are re-encoded
+  // files with a loop are cut exactly (see getConcatReencodePlan), so they go through the re-encode merge
   const reencodeFiles = useMemo(() => (
     matchingFilesMeta != null && ((reencodeOnMismatch && Object.values(problemsByFile).length > 0) || numLoopsFound > 0)
       ? matchingFilesMeta.map(([path, { ffprobeMeta }]) => ({ path, ffprobeMeta, keepRanges: (removeLoops && loopsByPath[path]) || undefined }))
@@ -173,6 +178,37 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
   // loopsByPath is left out on purpose: it changes as files are done
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ffmpegHwaccel, isShown, matchingFilesMeta, removeLoops]);
+
+  const reencodePlan = useMemo(() => (reencodeFiles != null && matchingFilesMeta != null
+    ? getConcatReencodePlan({ files: matchingFilesMeta, problems: problemsByFile, referenceIndex, outFormat: fileFormat, lossyMode: lossyMode != null, keepRangesByPath: Object.fromEntries(reencodeFiles.map((file) => [file.path, file.keepRanges])) })
+    : undefined), [fileFormat, lossyMode, matchingFilesMeta, problemsByFile, reencodeFiles, referenceIndex]);
+
+  const reencodeText = useMemo(() => {
+    if (reencodePlan == null) return undefined;
+    const fileCount = paths.length;
+    const notLossless = t('This is not lossless and takes longer.');
+    const firstTracksOnly = t('Only the first video and audio track of each file will be included.');
+    if (!reencodePlan.reencodeAll) {
+      const loopCount = reencodePlan.loopReencodePaths.length;
+      const mismatchCount = reencodePlan.reencodePaths.length - loopCount;
+      return [
+        ...(mismatchCount > 0 ? [t('{{reencodeCount}} of {{fileCount}} files don\'t match the most common format and will be re-encoded to match it.', { reencodeCount: mismatchCount, fileCount })] : []),
+        ...(loopCount > 0 ? [t('{{loopCount}} of {{fileCount}} files will be re-encoded to cut out their repeated loop exactly.', { loopCount, fileCount })] : []),
+        t('The other files are copied without re-encoding. The audio is re-encoded once for the whole merged file.'),
+        ...(reencodePlan.reencodePaths.length > 0 ? [notLossless] : []),
+        firstTracksOnly,
+      ].join(' ');
+    }
+    const reasons: Record<Extract<ConcatReencodePlan, { reencodeAll: true }>['reason'], string> = {
+      notH264: t('All {{fileCount}} files will be re-encoded, because only H.264 video can be partly re-encoded.', { fileCount }),
+      outFormat: t('All {{fileCount}} files will be re-encoded, because files can only be partly re-encoded when the output format is MP4 or MOV.', { fileCount }),
+      rotation: t('All {{fileCount}} files will be re-encoded, because the most common format is rotated or has non-square pixels.', { fileCount }),
+      audioCodec: t('All {{fileCount}} files will be re-encoded, because the audio of the most common format is not AAC.', { fileCount }),
+      streamLayout: t('All {{fileCount}} files will be re-encoded, because the tracks of the most common format are not in the usual order (video, then audio).', { fileCount }),
+      lossyMode: t('All {{fileCount}} files will be re-encoded, because lossy mode is enabled.', { fileCount }),
+    };
+    return [reasons[reencodePlan.reason], notLossless, firstTracksOnly].join(' ');
+  }, [paths.length, reencodePlan, t]);
 
   useEffect(() => {
     if (!isShown) return undefined;
@@ -308,6 +344,14 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
                                       </>
                                     )}
 
+                                    {problem.type === 'hidden_frames' && (
+                                      <>
+                                        <Table.Cell />
+                                        <Table.Cell />
+                                        <Table.Cell style={{ color: dangerColor, fontWeight: 'bold' }}>{t('Has frames that its edit list hides')}</Table.Cell>
+                                      </>
+                                    )}
+
                                     {problem.type === 'parameter_mismatch' && (
                                       <>
                                         <Table.Cell style={{ marginRight: '1em' }}>{problem.key}</Table.Cell>
@@ -358,14 +402,11 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
                   : t('Repeated loops found in {{num}} of {{count}} files', { num: numLoopsFound, count: paths.length })}
               </div>
             )}
-            {numLoopsFound > 0 && (
-              <Alert text={t('Only one pass of each loop will be merged. To cut exactly, all files will be re-encoded to match the first file. This is not lossless and takes longer. Only the first video and audio track of each file will be included.')} />
-            )}
-            {numLoopsFound === 0 && (reencodeFiles != null ? (
-              <Alert text={t('The files don\'t match, so they will all be re-encoded to match the first file. This is not lossless and takes longer. Only the first video and audio track of each file will be included.')} />
+            {reencodeText != null ? (
+              <Alert text={reencodeText} />
             ) : checkCompatibility && (!matchingFilesMeta || Object.values(problemsByFile).length > 0) && (
               <Alert text={t('A mismatch was detected in at least one file. You may proceed, but the resulting file might not be playable.')} />
-            ))}
+            )}
             {!checkCompatibility && (
               <Alert text={t('File compatibility check is not enabled, so the merge operation might not produce a valid output. Enable "Check compatibility" below to check file compatibility before merging.')} />
             )}
@@ -399,9 +440,9 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
                   <Checkbox checked={includeAllStreams} onCheckedChange={(checked) => setIncludeAllStreams(checked === true)} label={`${t('Include all tracks?')} - ${t('If this is checked, all audio/video/subtitle/data tracks will be included. This may not always work for all file types. If not checked, only default streams will be included.')}`} />
 
-                  <Checkbox checked={reencodeOnMismatch} onCheckedChange={(checked) => setReencodeOnMismatch(checked === true)} label={`${t('Re-encode files that don\'t match?')} - ${t('If the files have different codecs or codec parameters (resolution, frame rate etc.), re-encode them all to match the first file instead of merging them losslessly. This is slower and not lossless. Files that match are always merged losslessly.')}`} />
+                  <Checkbox checked={reencodeOnMismatch} onCheckedChange={(checked) => setReencodeOnMismatch(checked === true)} label={`${t('Re-encode files that don\'t match?')} - ${t('If the files have different codecs or codec parameters (resolution, frame rate etc.), re-encode the files that don\'t match the most common format instead of merging them losslessly. This is slower and not lossless. If all files match, they are merged losslessly.')}`} />
 
-                  <Checkbox checked={removeLoops} onCheckedChange={(checked) => setRemoveLoops(checked === true)} label={`${t('Remove repeated loops?')} - ${t('For clips that play the same loop two or three times (e.g. saved from social media apps): merge only one pass of each loop. Clips up to {{seconds}} seconds are checked. Files with a loop are cut exactly, so all files are then re-encoded.', { seconds: maxLoopDetectDuration })}`} />
+                  <Checkbox checked={removeLoops} onCheckedChange={(checked) => setRemoveLoops(checked === true)} label={`${t('Remove repeated loops?')} - ${t('For clips that play the same loop two or three times (e.g. saved from social media apps): merge only one pass of each loop. Clips up to {{seconds}} seconds are checked. Files with a loop are re-encoded to cut it exactly.', { seconds: maxLoopDetectDuration })}`} />
 
                   <Checkbox checked={preserveMetadataOnMerge} onCheckedChange={(checked) => setPreserveMetadataOnMerge(checked === true)} label={t('Preserve original metadata when merging? (slow)')} />
 

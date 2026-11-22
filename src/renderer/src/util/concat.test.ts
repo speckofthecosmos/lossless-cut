@@ -1,7 +1,7 @@
 import { test, expect, describe } from 'vitest';
 
 import type { ConcatInput } from './concat';
-import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodeTarget, getConcatSegment, getStreamRotation } from './concat';
+import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment, getStreamRotation, hasHiddenFrames } from './concat';
 import type { FFprobeStream } from '../../../common/ffprobe';
 
 
@@ -177,5 +177,96 @@ describe('re-encode', () => {
   test('getConcatReencodeOutputArgs', () => {
     expect(getConcatReencodeOutputArgs(target)).toStrictEqual(['-map', '0:v:0', '-c:v', 'copy', '-map', '0:a:0', '-c:a', 'aac', '-b:a', '128000']);
     expect(getConcatReencodeOutputArgs({ audio: { sampleRate: 44100, channelLayout: 'stereo', codec: 'flac' } })).toStrictEqual(['-map', '0:a:0', '-c:a', 'flac']);
+  });
+});
+
+describe('reference and hidden frames', () => {
+  const withDuration = (path: string, streams: FFprobeStream[], duration: string) => [path, { ffprobeMeta: { streams, format: { duration } } }] as const;
+  const odd = { ...videoStream, width: 1920, height: 1080 };
+
+  test('getConcatReferenceIndex picks the format with the largest total duration', () => {
+    expect(getConcatReferenceIndex([])).toBe(0);
+    expect(getConcatReferenceIndex([withDuration('a', [odd, audioStream], '3'), withDuration('b', [videoStream, audioStream], '2'), withDuration('c', [videoStream, audioStream], '2')])).toBe(1);
+    // one long file outweighs several short ones
+    expect(getConcatReferenceIndex([withDuration('a', [odd], '60'), withDuration('b', [videoStream], '2'), withDuration('c', [videoStream], '2')])).toBe(0);
+    // tie: the earliest file
+    expect(getConcatReferenceIndex([withDuration('a', [odd], '2'), withDuration('b', [videoStream], '2')])).toBe(0);
+  });
+
+  test('getConcatProblems with a reference other than the first file', () => {
+    expect(getConcatProblems([file('a', [odd]), file('b', [videoStream]), file('c', [videoStream])], 1)).toStrictEqual({
+      a: [
+        { type: 'parameter_mismatch', index: 0, key: 'width', values: [1280, 1920] },
+        { type: 'parameter_mismatch', index: 0, key: 'height', values: [720, 1080] },
+      ],
+    });
+  });
+
+  test('hasHiddenFrames', () => {
+    const v = { ...videoStream, r_frame_rate: '30/1' };
+    expect(hasHiddenFrames({ ...v, nb_frames: '60', duration: '2.000000' })).toBe(false);
+    // cut with stream copy 9 frames after a keyframe: the edit list hides them
+    expect(hasHiddenFrames({ ...v, nb_frames: '71', duration: '2.066667' })).toBe(true);
+    expect(hasHiddenFrames({ ...audioStream, nb_frames: '200', duration: '2.0' })).toBe(false);
+    expect(getConcatProblems([file('a', [{ ...v, nb_frames: '71', duration: '2.066667' }]), file('b', [v])], 1)).toStrictEqual({
+      a: [{ type: 'hidden_frames', index: 0 }],
+    });
+  });
+});
+
+describe('getConcatReencodePlan', () => {
+  const h264 = { ...videoStream, index: 0, profile: 'High', level: 31, has_b_frames: 2, time_base: '1/15360', sample_aspect_ratio: '1:1' } as FFprobeStream;
+  const aac = { ...audioStream, index: 1 };
+  const files = [file('a', [h264, aac]), file('b', [{ ...h264, width: 640 }, aac]), file('c', [h264, aac])];
+  const problems = getConcatProblems(files, 0);
+  const plan = (overrides: Partial<Parameters<typeof getConcatReencodePlan>[0]> = {}) => getConcatReencodePlan({ files, problems, referenceIndex: 0, outFormat: 'mp4', lossyMode: false, ...overrides });
+
+  test('only the files that don\'t match are re-encoded', () => {
+    expect(plan()).toStrictEqual({
+      referenceIndex: 0,
+      reencodeAll: false,
+      reencodePaths: ['b'],
+      loopReencodePaths: [],
+      endTrims: {},
+      matchReference: { videoArgs: ['-profile:v', 'high', '-level:v', '31', '-x264-params', 'sps-id=1'], timescale: 15360 },
+    });
+    // no B-frames in the copied files: none in the re-encoded ones either
+    expect(getConcatReencodePlan({ files: [file('a', [{ ...h264, has_b_frames: 0, profile: 'Constrained Baseline' }])], problems: {}, referenceIndex: 0, outFormat: 'mov', lossyMode: false })).toMatchObject({
+      reencodeAll: false, matchReference: { videoArgs: ['-profile:v', 'baseline', '-level:v', '31', '-bf', '0', '-x264-params', 'sps-id=1'] },
+    });
+  });
+
+  test('files with a repeated loop are re-encoded', () => {
+    const loopFiles = [file('a', [h264, aac]), file('loop', [h264, aac]), file('c', [h264, aac])];
+    expect(getConcatReencodePlan({ files: loopFiles, problems: {}, referenceIndex: 0, outFormat: 'mp4', lossyMode: false, keepRangesByPath: { loop: [{ start: 0, end: 2 }] } })).toMatchObject({
+      reencodeAll: false, reencodePaths: ['loop'], loopReencodePaths: ['loop'], endTrims: {},
+    });
+  });
+
+  test('falls back to re-encoding all files', () => {
+    expect(plan({ outFormat: 'matroska' })).toStrictEqual({ referenceIndex: 0, reencodeAll: true, reason: 'outFormat' });
+    expect(plan({ lossyMode: true })).toMatchObject({ reencodeAll: true, reason: 'lossyMode' });
+    expect(plan({ files: [file('a', [{ ...h264, codec_name: 'hevc' }, aac])] })).toMatchObject({ reencodeAll: true, reason: 'notH264' });
+    expect(plan({ files: [file('a', [{ ...h264, side_data_list: [{ side_data_type: 'Display Matrix', rotation: 90 }] }, aac])] })).toMatchObject({ reencodeAll: true, reason: 'rotation' });
+    expect(plan({ files: [file('a', [{ ...h264, sample_aspect_ratio: '32:27' }, aac])] })).toMatchObject({ reencodeAll: true, reason: 'rotation' });
+    expect(plan({ files: [file('a', [h264, { ...aac, codec_name: 'mp3' }])] })).toMatchObject({ reencodeAll: true, reason: 'audioCodec' });
+    expect(plan({ files: [file('a', [{ ...aac, index: 0 }, { ...h264, index: 1 }])] })).toMatchObject({ reencodeAll: true, reason: 'streamLayout' });
+  });
+
+  test('getConcatReencodeInputArgs matching the reference', () => {
+    const input: ConcatInput = { kind: 'media', path: '/b.mp4', duration: 2, video: { width: 640, height: 720, rotation: 0, frameRate: '30/1', pixFmt: 'yuv420p' }, audio: { sampleRate: 44100, channels: 1, codec: 'aac' } };
+    const target = getConcatReencodeTarget({ inputs: [getConcatInput({ path: '/a.mp4', ffprobeMeta: { format: { duration: '2' }, streams: [h264, { ...aac, sample_rate: '48000', channel_layout: 'stereo', bit_rate: '128000' }] } })], videoEncoder: { codec: 'libx264', bitrate: 2000000 } });
+    const args = getConcatReencodeInputArgs({ input, target, outPath: '/tmp/1.mp4', matchReference: { videoArgs: ['-profile:v', 'high', '-x264-params', 'sps-id=1'], timescale: 15360 } });
+    expect(args.slice(args.indexOf('-map'))).toStrictEqual([
+      '-map', '[v]', '-c:v', 'libx264', '-b:v', '2000000', '-profile:v', 'high', '-x264-params', 'sps-id=1',
+      '-map', '[a]', '-c:a', 'aac', '-b:a', '128000',
+      '-video_track_timescale', '15360', '-f', 'mp4', '-y', '/tmp/1.mp4',
+    ]);
+  });
+
+  test('getConcatReencodeOutputArgs options', () => {
+    const target = { video: { width: 2, height: 2, frameRate: '30', pixFmt: 'yuv420p', codec: 'hevc' }, audio: { sampleRate: 48000, channelLayout: 'stereo', codec: 'aac' } };
+    expect(getConcatReencodeOutputArgs(target, { resyncAudio: true, outFormat: 'mp4' })).toStrictEqual(['-map', '0:v:0', '-c:v', 'copy', '-tag:v', 'hvc1', '-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0', '-c:a', 'aac']);
+    expect(getConcatReencodeOutputArgs(target, { outFormat: 'matroska' })).toStrictEqual(['-map', '0:v:0', '-c:v', 'copy', '-map', '0:a:0', '-c:a', 'aac']);
   });
 });

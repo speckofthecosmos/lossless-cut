@@ -8,7 +8,7 @@ import { getSuffixedOutPath, transferTimestamps, getOutFileExtension, getOutDir,
 import { isCuttingStart, isCuttingEnd, runFfmpegWithProgress, getFfCommandLine, getDuration, createChaptersFromSegments, readFileFfprobeMeta, getExperimentalArgs, getVideoTimescaleArgs, logStdoutStderr, runFfmpegConcat, RefuseOverwriteError, runFfmpeg } from '../ffmpeg';
 import type { FileFfprobeMeta } from '../ffmpeg';
 import { flacEncodeArgs, getEffectiveAvoidNegativeTs, getKeyframeCutSeekCompensation, getMapStreamsArgs, getStreamIdsToCopy, isCopyingOnlyAudioStreams, isCropActive, isAspectRatioActive, getRealVideoStreams, getAudioStreams } from '../util/streams';
-import { getConcatInput, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodeTarget, getConcatSegment } from '../util/concat';
+import { getConcatInput, getConcatProblems, getConcatReencodeInputArgs, getConcatReencodeOutputArgs, getConcatReencodePlan, getConcatReencodeTarget, getConcatReferenceIndex, getConcatSegment } from '../util/concat';
 import { needsSmartCut, getCodecParams } from '../smartcut';
 import { getGuaranteedSegments, isDurationValid } from '../segments';
 import type { FFprobeStream } from '../../../common/ffprobe';
@@ -265,8 +265,9 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     }
   }, [appendLastCommandsLog, shouldSkipExistingFile, treatInputFileModifiedTimeAsStart, treatOutputFileModifiedTimeAsStart]);
 
-  // Used when merging files that don't match: each file is converted to an intermediate file with the same parameters
-  // (see getConcatReencodeInputArgs), then they are merged as usual (video stream copy, audio encoded once).
+  // Used when merging files that don't match. If possible (see getConcatReencodePlan), only the files that don't match the
+  // majority format are re-encoded to match it, and the others are stream copied. Otherwise each file is converted to an
+  // intermediate file with the same parameters (see getConcatReencodeInputArgs). Then they are merged as usual.
   const reencodeConcatFiles = useCallback(async ({ files, outDir, outPath, onProgress, ...rest }: {
     files: ReencodeConcatFile[],
     outDir: string,
@@ -278,45 +279,63 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
 
     if (await shouldSkipExistingFile(outPath)) return { haveExcludedStreams: false };
 
+    const fileEntries = files.map((file) => [file.path, file] as const);
+    const referenceIndex = getConcatReferenceIndex(fileEntries);
+    const plan = getConcatReencodePlan({
+      files: fileEntries,
+      problems: getConcatProblems(fileEntries, referenceIndex),
+      referenceIndex,
+      outFormat: rest.outFormat,
+      lossyMode: lossyMode != null,
+      keepRangesByPath: Object.fromEntries(files.map((file) => [file.path, file.keepRanges])),
+    });
+    console.log('Re-encoding before merging', plan);
+
+    // one input per part to merge: a file with kept ranges (e.g. without its repeated loop) is merged as those parts
     const inputs = files.flatMap((file) => {
       const input = getConcatInput(file);
       return file.keepRanges != null ? file.keepRanges.map((trim) => ({ ...input, trim })) : [input];
     });
 
-    // choose the video encoder the same way as smart cut does: same codec as the (first) source, or the lossy mode encoder
+    // choose the video encoder the same way as smart cut does: same codec as the source (the reference file), or the lossy mode encoder
     let videoEncoder: { codec: string, bitrate: number } | undefined;
-    const videoReferenceFile = files.find(({ ffprobeMeta }) => getRealVideoStreams(ffprobeMeta.streams).length > 0);
+    const videoReferenceFile = [files[referenceIndex]!, ...files].find(({ ffprobeMeta }) => getRealVideoStreams(ffprobeMeta.streams).length > 0);
     if (videoReferenceFile != null) {
       const [videoStream] = getRealVideoStreams(videoReferenceFile.ffprobeMeta.streams);
       invariant(videoStream != null);
       const { videoCodec, videoBitrate } = await getCodecParams({ path: videoReferenceFile.path, fileDuration: parseFfprobeDuration(videoReferenceFile.ffprobeMeta.format.duration), streams: [videoStream] });
-      videoEncoder = { codec: lossyMode ? lossyMode.videoEncoder : videoCodec, bitrate: videoBitrate };
+      // libx264, because the files must get their own parameter set id (see getConcatReencodePlan)
+      const codec = plan.reencodeAll ? (lossyMode ? lossyMode.videoEncoder : videoCodec) : 'libx264';
+      videoEncoder = { codec, bitrate: videoBitrate };
     }
 
-    const target = getConcatReencodeTarget({ inputs, videoEncoder });
-    console.log('Re-encoding files before merging', target);
+    // the reference file goes first, so that the merged file gets its parameters
+    const target = getConcatReencodeTarget({ inputs: [getConcatInput(files[referenceIndex]!), ...inputs], videoEncoder });
+    console.log('Re-encode target', target);
 
+    const reencodeIndexes = inputs.flatMap((input, i) => (plan.reencodeAll || plan.reencodePaths.includes(input.path) ? [i] : []));
     const segmentDurations = inputs.map((input) => getConcatSegment({ input, target }).duration);
-    const totalDuration = sum(segmentDurations);
+    const reencodeDuration = sum(reencodeIndexes.map((i) => segmentDurations[i]!));
     const progresses = inputs.map(() => 0);
     // the final merge (stream copy, audio encode) is fast compared to converting the files
-    const convertProgressShare = 0.9;
+    const convertProgressShare = reencodeDuration / (reencodeDuration + 0.1 * sum(segmentDurations));
 
     const tmpDir = join(outDir, `llc-merge-${Date.now()}`);
     await mkdir(tmpDir);
 
     const running = new Set<Promise<unknown>>();
     try {
-      const tmpPaths = await pMap(inputs, async (input, i) => {
-        const tmpPath = join(tmpDir, `${String(i).padStart(5, '0')}.mkv`);
-        const ffmpegArgs = getConcatReencodeInputArgs({ input, target, outPath: tmpPath });
+      const reencodedPaths = await pMap(reencodeIndexes, async (i) => {
+        const input = inputs[i]!;
+        const tmpPath = join(tmpDir, `${String(i).padStart(5, '0')}.${plan.reencodeAll ? 'mkv' : 'mp4'}`);
+        const ffmpegArgs = getConcatReencodeInputArgs({ input, target, outPath: tmpPath, matchReference: plan.reencodeAll ? undefined : plan.matchReference });
         appendFfmpegCommandLog(ffmpegArgs);
         const promise = runFfmpegWithProgress({
           ffmpegArgs,
           duration: segmentDurations[i],
           onProgress: (progress) => {
             progresses[i] = progress;
-            onProgress((sum(progresses.map((p, j) => p * segmentDurations[j]!)) / totalDuration) * convertProgressShare);
+            onProgress((sum(progresses.map((p, j) => p * segmentDurations[j]!)) / reencodeDuration) * convertProgressShare);
           },
         });
         running.add(promise);
@@ -325,18 +344,20 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
         } finally {
           running.delete(promise);
         }
-        return tmpPath;
+        return [i, tmpPath] as const;
       }, { concurrency: 2 });
 
+      const reencodedPathByIndex = new Map(reencodedPaths);
       await concatFiles({
         ...rest,
-        paths: tmpPaths,
+        paths: inputs.map((input, i) => reencodedPathByIndex.get(i) ?? input.path),
         outDir,
         outPath,
         metadataFromPath: firstFile.path,
         includeAllStreams: false,
         streams: firstFile.ffprobeMeta.streams,
-        mapStreamsArgs: getConcatReencodeOutputArgs(target),
+        // when files are stream copied, their audio is decoded and encoded once (see getConcatReencodeOutputArgs)
+        mapStreamsArgs: getConcatReencodeOutputArgs(target, { resyncAudio: !plan.reencodeAll, outFormat: rest.outFormat }),
         onProgress: (progress) => onProgress(convertProgressShare + progress * (1 - convertProgressShare)),
       });
     } finally {
