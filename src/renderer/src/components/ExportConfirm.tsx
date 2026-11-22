@@ -142,6 +142,7 @@ function ExportConfirm({
   lossyMode,
   neighbouringKeyFrames,
   findNearestKeyFrameTime,
+  groupDescription,
 } : {
   areWeCutting: boolean,
   segmentsToExport: SegmentToExport[],
@@ -172,6 +173,8 @@ function ExportConfirm({
   lossyMode: LossyMode | undefined,
   neighbouringKeyFrames: Frame[],
   findNearestKeyFrameTime: FindNearestKeyframeTime,
+  /** What the open group of files (or the whole list) is made of: what is copied and what is re-encoded */
+  groupDescription?: string | undefined,
 }) {
   const { t } = useTranslation();
 
@@ -227,6 +230,8 @@ function ExportConfirm({
 
     const generic: GenericNotice[] = [];
 
+    if (groupDescription != null) generic.push({ text: groupDescription });
+
     if (simpleMode) {
       generic.push({ text: t('You are in simple mode, meaning some functionality has been simplified or hidden.') });
     }
@@ -257,7 +262,7 @@ function ExportConfirm({
       specific,
       totalNum: generic.filter((n) => n.warning).length + Object.values(specific).filter((n) => n?.warning).length,
     };
-  }, [effectiveExportMode, areWeCuttingProblematicStreams, mainCopiedThumbnailStreams, isMov, isIpod, movFastStart, t, preserveMovData, areWeCutting, needSmartCut, isEncoding, keyframeCut, enableOverwriteOutput, simpleMode, willMerge, avoidNegativeTs, outFormat, outputPlaybackRate, keyframesEnabled, haveSegmentWithProblematicKeyframe, hvc1NeededStreams]);
+  }, [effectiveExportMode, areWeCuttingProblematicStreams, mainCopiedThumbnailStreams, isMov, isIpod, movFastStart, t, preserveMovData, areWeCutting, needSmartCut, isEncoding, keyframeCut, enableOverwriteOutput, simpleMode, willMerge, avoidNegativeTs, outFormat, outputPlaybackRate, keyframesEnabled, haveSegmentWithProblematicKeyframe, hvc1NeededStreams, groupDescription]);
 
   const exportModeDescription = useMemo(() => ({
     segments_to_chapters: t('Don\'t cut the file, but instead export an unmodified original which has chapters generated from segments'),

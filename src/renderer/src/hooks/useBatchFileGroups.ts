@@ -10,13 +10,14 @@ import type { SetWorking } from './useLoading';
 import type { ClipAnalysis } from './useBatchAnalysis';
 import type { ConcatPiece } from './useFfmpegOperations';
 import type { FfconcatPart } from '../util/ffconcat';
-import { formatFfconcat, parseFfconcat, parseFfconcatCacheDir, parseFfconcatItems } from '../util/ffconcat';
+import { formatFfconcat, isFfconcatList, parseFfconcat, parseFfconcatCacheDir, parseFfconcatItems } from '../util/ffconcat';
 import { readFileFfprobeMeta } from '../ffmpeg';
+import type { FileFfprobeMeta } from '../ffmpeg';
 import { getSuffixedOutPath, unlinkWithRetry, html5ifiedPrefix, html5dummySuffix } from '../util';
 import { basename, dirname, join, resolve } from '../util/path';
 import { summarizeGroup } from '../util/series';
 import { formatDuration } from '../util/duration';
-import { isFfconcatPath } from '../../../common/util';
+import { isFfconcatPath, parseFfprobeDuration } from '../../../common/util';
 import { orderSeries } from '../../../common/seriesOrder';
 import mainApi from '../mainApi';
 
@@ -48,7 +49,7 @@ export function describeGroup(summary: GroupSummary) {
 export async function readGroup(path: string) {
   const text = await readFile(path, 'utf8');
   const parts: FfconcatPart[] = parseFfconcat(text).map((part) => ({ ...part, path: resolve(dirname(path), part.path) }));
-  return { parts, items: parseFfconcatItems(text), cacheDir: parseFfconcatCacheDir(text) };
+  return { parts, items: parseFfconcatItems(text), cacheDir: parseFfconcatCacheDir(text), isList: isFfconcatList(text) };
 }
 
 // A group of batch list items is one item in the list, stored as an ffconcat file: a list of whole files that play back to back
@@ -72,13 +73,22 @@ export default function useBatchFileGroups({ batchFiles, setBatchFiles, selected
   getEdlFilePath: (fp?: string, cod?: string) => string | undefined,
   openFile: (path: string) => Promise<void>,
 }) {
-  // the pieces of a batch list item: a file without its repeated loop (if any), or the parts of a group
-  const getItemPieces = useCallback(async (path: string, endTrimSeconds = 0): Promise<ConcatPiece[]> => {
+  // the pieces of a batch list item: a file (without its repeated loop if `removeLoop`), or the parts of a group
+  const getItemPieces = useCallback(async (path: string, { removeLoop = false, endTrimSeconds = 0 }: { removeLoop?: boolean, endTrimSeconds?: number | undefined } = {}): Promise<ConcatPiece[]> => {
     if (isFfconcatPath(path)) {
       const { parts } = await readGroup(path);
       return pMap(parts, async (part) => ({ path: part.path, ffprobeMeta: await readFileFfprobeMeta(part.path), outpoint: part.outpoint, source: part.source }), { concurrency: 2 });
     }
-    const { ffprobeMeta, duration, keepRanges } = await getAnalysis(path);
+    let ffprobeMeta: FileFfprobeMeta;
+    let duration: number;
+    let keepRanges: { start: number, end: number }[] | undefined;
+    if (removeLoop || endTrimSeconds > 0) ({ ffprobeMeta, duration, keepRanges } = await getAnalysis(path));
+    else {
+      // a whole file only needs to be probed, not checked (that can take a while for many files)
+      ffprobeMeta = await readFileFfprobeMeta(path);
+      duration = parseFfprobeDuration(ffprobeMeta.format.duration) ?? 0;
+    }
+    if (!removeLoop) keepRanges = undefined;
     const ranges = (keepRanges ?? [{ start: 0, end: duration }]).map((range) => ({ ...range }));
     // e.g. frames that the next clip of a series starts with
     if (endTrimSeconds > 0) ranges.at(-1)!.end = Math.max(ranges.at(-1)!.start, ranges.at(-1)!.end - endTrimSeconds);
@@ -92,9 +102,9 @@ export default function useBatchFileGroups({ batchFiles, setBatchFiles, selected
   }, [getAnalysis]);
 
   /** Makes a group of batch list items in this order and returns its path */
-  const makeGroup = useCallback(async (items: string[], { endTrims = new Map<string, number>(), label }: { endTrims?: Map<string, number>, label: string }) => {
+  const makeGroup = useCallback(async (items: string[], { endTrims = new Map<string, number>(), removeLoops, label }: { endTrims?: Map<string, number>, removeLoops: boolean, label: string }) => {
     setWorking({ text: `${label}: ${i18n.t('checking {{count}} files', { count: items.length })}` });
-    const pieces = (await pMap(items, async (item) => getItemPieces(item, endTrims.get(item)), { concurrency: 1 })).flat();
+    const pieces = (await pMap(items, async (item) => getItemPieces(item, { removeLoop: removeLoops, endTrimSeconds: endTrims.get(item) }), { concurrency: 1 })).flat();
     const firstSource = pieces[0]!.source?.path ?? pieces[0]!.path;
 
     // Stored like the other files LosslessCut makes (project files, preview files): in the working directory if set, else next to the first file,
@@ -157,7 +167,8 @@ export default function useBatchFileGroups({ batchFiles, setBatchFiles, selected
     if (workingRef.current) return;
     try {
       await withErrorHandling(async () => {
-        const { groupPath } = await makeGroup(items, { label: i18n.t('Grouping files') });
+        // tape them together as they are (Autojoin is the one that orders and leaves out loops)
+        const { groupPath } = await makeGroup(items, { removeLoops: false, label: i18n.t('Grouping files') });
         replaceItems(items, [groupPath]);
       }, i18n.t('Failed to group files'));
     } finally {
@@ -194,7 +205,7 @@ export default function useBatchFileGroups({ batchFiles, setBatchFiles, selected
         for (const [n, group] of groups.entries()) {
           const groupItems = group.map((i) => clips[i]!);
           // eslint-disable-next-line no-await-in-loop
-          const { groupPath, summary } = await makeGroup(groupItems, { endTrims, label: groups.length > 1 ? `${label} (${n + 1}/${groups.length})` : label });
+          const { groupPath, summary } = await makeGroup(groupItems, { endTrims, removeLoops: true, label: groups.length > 1 ? `${label} (${n + 1}/${groups.length})` : label });
           groupPaths.push(groupPath);
           summaries.push(summary);
         }
@@ -249,5 +260,5 @@ export default function useBatchFileGroups({ batchFiles, setBatchFiles, selected
 
   const ungroupSelectedBatchFiles = useCallback(async () => ungroupBatchFiles(selectedBatchFiles), [selectedBatchFiles, ungroupBatchFiles]);
 
-  return { groupSelectedBatchFiles, ungroupBatchFiles, ungroupSelectedBatchFiles, openAsSeries, removeGroupFiles };
+  return { groupSelectedBatchFiles, ungroupBatchFiles, ungroupSelectedBatchFiles, openAsSeries, removeGroupFiles, getItemPieces };
 }

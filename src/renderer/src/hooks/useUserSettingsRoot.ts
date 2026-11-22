@@ -191,6 +191,8 @@ export default function useUserSettingsRoot() {
   useEffect(() => safeSetConfig({ batchThumbnailsEnabled }), [batchThumbnailsEnabled]);
   const [batchAnalysisEnabled, setBatchAnalysisEnabled] = useState(safeGetConfigInitial('batchAnalysisEnabled'));
   useEffect(() => safeSetConfig({ batchAnalysisEnabled }), [batchAnalysisEnabled]);
+  const [listMode, setListMode] = useState(safeGetConfigInitial('listMode'));
+  useEffect(() => safeSetConfig({ listMode }), [listMode]);
   const [outputFileNameMinZeroPadding, setOutputFileNameMinZeroPadding] = useState(safeGetConfigInitial('outputFileNameMinZeroPadding'));
   useEffect(() => safeSetConfig({ outputFileNameMinZeroPadding }), [outputFileNameMinZeroPadding]);
   const [cutFromAdjustmentFrames, setCutFromAdjustmentFrames] = useState(safeGetConfigInitial('cutFromAdjustmentFrames'));
@@ -334,6 +336,8 @@ export default function useUserSettingsRoot() {
     batchThumbnailsEnabled,
     batchAnalysisEnabled,
     setBatchAnalysisEnabled,
+    listMode,
+    setListMode,
     keyframesEnabled,
     reducedMotion,
     ffmpegHwaccel,

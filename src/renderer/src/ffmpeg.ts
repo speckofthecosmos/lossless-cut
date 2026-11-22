@@ -352,8 +352,9 @@ export async function getDefaultOutFormat({ filePath, fileMeta: { format } }: { 
   if (formatName === 'concat') {
     const [firstPart] = await readFfconcatParts(filePath);
     if (firstPart != null) {
-      formatFilePath = firstPart.path;
-      formatName = (await readFileFfprobeMeta(firstPart.path)).format.format_name;
+      // for a group made by LosslessCut, the original file (its first part may be a re-encoded intermediate file)
+      formatFilePath = firstPart.source?.path ?? firstPart.path;
+      formatName = (await readFileFfprobeMeta(formatFilePath)).format.format_name;
     }
   }
 

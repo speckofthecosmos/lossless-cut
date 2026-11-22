@@ -173,6 +173,7 @@ const defaults: Config = {
   thumbnailsEnabled: false,
   batchThumbnailsEnabled: true,
   batchAnalysisEnabled: true,
+  listMode: true,
   keyframesEnabled: true,
   reducedMotion: 'user',
   ffmpegHwaccel: 'none',

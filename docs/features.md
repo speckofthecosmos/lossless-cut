@@ -87,7 +87,9 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 - Open many files as a batch list, and go through them one at a time (there's no batch export, but see [Batch processing](batch.md))
 - A small thumbnail of each file in the batch list, to tell many short clips apart (can be turned off in settings)
 - Convert a whole batch of files to a supported format
-- Group files in the batch list into one item (select them with Shift- or Ctrl/Cmd-click, then right-click > Group): the group opens, plays, exports and merges like a single file (saved as a small `.ffconcat` file, no media is written), and Ungroup gives back the files
+- List mode (on by default, can be turned off in settings): the batch file list is the edit. Files brought in become items, sorted by name when several arrive together; everything in the list plays as one in the player, top to bottom, and Export writes the whole list as one file. Files that match the most common format are copied without re-encoding; files that don't match are re-encoded to match (only those, when the list is H.264 in MP4/MOV), and the audio is encoded once so that it stays in sync. The original files are not changed
+- Files in the batch list are checked in the background as they arrive: each row shows whether the clip plays a repeated loop or doesn't match the rest, with one summary line at the top of the list
+- Group files in the batch list into one item (select them with Shift- or Ctrl/Cmd-click, then right-click > Group), and Ungroup gives back the files
 - Keyboard shortcut workflow, with customizable shortcuts
 - See the FFmpeg commands that were run, so you can change and re-run them on the command line
 - Basic [CLI](cli.md) and [HTTP API](api.md)

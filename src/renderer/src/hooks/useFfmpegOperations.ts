@@ -401,11 +401,13 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
   // without B-frames is the file with an outpoint, and anything else (a file that doesn't match, a piece cut out of the middle, B-frames)
   // is re-encoded to match, exactly, into `tmpDir` (with H.264 in MP4/MOV only those; otherwise all, see getConcatReencodePlan).
   // `copyWhole`: the files are already known to join (e.g. the parts of a group), so whole files are always used as they are.
-  const prepareConcatPieces = useCallback(async ({ pieces, tmpDir, copyWhole, onProgress }: {
+  const prepareConcatPieces = useCallback(async ({ pieces, tmpDir, copyWhole, onProgress, cache }: {
     pieces: ConcatPiece[],
     tmpDir: string,
     copyWhole: boolean,
     onProgress: (a: number) => void,
+    /** Re-encoded pieces from earlier calls, by what they were made from (so that e.g. reordering doesn't re-encode them again) */
+    cache?: Map<string, string> | undefined,
   }) => {
     const fileEntries = uniqBy(pieces, 'path').map((piece) => [piece.path, piece] as const);
     const referenceIndex = getConcatReferenceIndex(fileEntries);
@@ -437,7 +439,15 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     const inputs = pieces.map((piece) => ({ ...getConcatInput(piece), trim: piece.trim }));
     const target = getConcatReencodeTarget({ inputs: [getConcatInput(referenceFile), ...inputs], videoEncoder });
 
-    const reencodeIndexes = decisions.flatMap((decision, i) => (decision.how !== 'copy' ? [i] : []));
+    const getCacheKey = (i: number) => JSON.stringify({ path: inputs[i]!.path, trim: inputs[i]!.trim, target, matchReference: plan.reencodeAll ? undefined : plan.matchReference });
+    const cachedPaths = new Map<number, string>();
+    if (cache != null) {
+      await pMap(decisions.flatMap((decision, i) => (decision.how !== 'copy' ? [i] : [])), async (i) => {
+        const cachedPath = cache.get(getCacheKey(i));
+        if (cachedPath != null && await mainApi.pathExists(cachedPath)) cachedPaths.set(i, cachedPath);
+      }, { concurrency: 4 });
+    }
+    const reencodeIndexes = decisions.flatMap((decision, i) => (decision.how !== 'copy' && !cachedPaths.has(i) ? [i] : []));
     const segmentDurations = inputs.map((input) => getConcatSegment({ input, target }).duration);
     const reencodeDuration = sum(reencodeIndexes.map((i) => segmentDurations[i]!)) || 1;
     const progresses = inputs.map(() => 0);
@@ -446,7 +456,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     const reencodedPaths = new Map(await pMap(reencodeIndexes, async (i) => {
       const input = inputs[i]!;
       const name = basename(input.path).replace(/\.[^.]*$/, '');
-      const tmpPath = join(tmpDir, `${String(i).padStart(5, '0')}-${name}.${plan.reencodeAll ? 'mkv' : 'mp4'}`);
+      const tmpPath = join(tmpDir, `${String(i).padStart(5, '0')}-${name}-${Date.now()}.${plan.reencodeAll ? 'mkv' : 'mp4'}`);
       const ffmpegArgs = getConcatReencodeInputArgs({ input, target, outPath: tmpPath, matchReference: plan.reencodeAll ? undefined : plan.matchReference });
       appendFfmpegCommandLog(ffmpegArgs);
       await runFfmpegWithProgress({
@@ -457,8 +467,10 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
           onProgress(sum(progresses.map((p, j) => p * segmentDurations[j]!)) / reencodeDuration);
         },
       });
+      cache?.set(getCacheKey(i), tmpPath);
       return [i, tmpPath] as const;
     }, { concurrency: 2 }));
+    cachedPaths.forEach((path, i) => reencodedPaths.set(i, path));
 
     const entries: FfconcatPart[] = pieces.map((piece, i) => {
       const { how, outpoint } = decisions[i]!;
@@ -491,6 +503,9 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     try {
       const reencodeShare = pieces.some((piece) => piece.trim != null) ? 0.5 : 0;
       const { entries, target, plan } = await prepareConcatPieces({ pieces, tmpDir, copyWhole: true, onProgress: (p) => onProgress(p * reencodeShare) });
+      // the parts of a group that were all re-encoded have PCM audio (see getConcatReencodeInputArgs), which MP4/MOV players often don't play
+      const outputTarget = target.audio != null && target.audio.codec.startsWith('pcm') && outFormat != null && ['mp4', 'mov', 'ipod'].includes(outFormat)
+        ? { ...target, audio: { ...target.audio, codec: 'aac', bitrate: 192000 } } : target;
       await concatFiles({
         ...rest,
         paths: entries.map((entry) => entry.path),
@@ -502,7 +517,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
         metadataFromPath: firstPiece.source?.path ?? firstPiece.path,
         includeAllStreams: false,
         streams: firstPiece.ffprobeMeta.streams,
-        mapStreamsArgs: getConcatReencodeOutputArgs(target, { resyncAudio: !plan.reencodeAll, outFormat }),
+        mapStreamsArgs: getConcatReencodeOutputArgs(outputTarget, { resyncAudio: !plan.reencodeAll, outFormat }),
         onProgress: (p) => onProgress(reencodeShare + p * (1 - reencodeShare)),
       });
     } finally {

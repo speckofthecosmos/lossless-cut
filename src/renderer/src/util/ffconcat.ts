@@ -92,6 +92,12 @@ export function parseFfconcat(text: string) {
 // ...and keep their re-encoded parts in a folder of their own, removed with the group
 const cacheKeyword = '#llc-cache';
 
+// The batch file list as a whole (the edit) is stored like a group, marked as such
+const listKeyword = '#llc-list';
+
+/** Whether the file is the batch file list as a whole */
+export const isFfconcatList = (text: string) => text.split(/\r?\n/).some((line) => tokenize(line)[0] === listKeyword);
+
 /** The folder of a group's re-encoded parts, if it has one */
 export function parseFfconcatCacheDir(text: string) {
   for (const line of text.split(/\r?\n/)) {
@@ -131,9 +137,10 @@ export function formatFfconcatPart({ path, duration, inpoint, outpoint, source }
 }
 
 /** A group's ffconcat script: the files to play in order (absolute paths), and the batch list items it was made from */
-export function formatFfconcat({ parts, items, cacheDir }: { parts: FfconcatPart[], items: string[], cacheDir?: string | undefined }) {
+export function formatFfconcat({ parts, items, cacheDir, isList = false }: { parts: FfconcatPart[], items: string[], cacheDir?: string | undefined, isList?: boolean }) {
   return [
     'ffconcat version 1.0',
+    ...(isList ? [listKeyword] : []),
     ...items.map((item) => `${itemKeyword} ${quote(item)}`),
     ...(cacheDir != null ? [`${cacheKeyword} ${quote(cacheDir)}`] : []),
     ...parts.map((part) => formatFfconcatPart(part)),

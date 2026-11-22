@@ -128,6 +128,7 @@ export const configSchema = z.object({
   thumbnailsEnabled: z.boolean(),
   batchThumbnailsEnabled: z.boolean(),
   batchAnalysisEnabled: z.boolean(),
+  listMode: z.boolean(),
   keyframesEnabled: z.boolean(),
   reducedMotion: z.enum(['always', 'never', 'user']),
   ffmpegHwaccel: ffmpegHwAccelSchema,
