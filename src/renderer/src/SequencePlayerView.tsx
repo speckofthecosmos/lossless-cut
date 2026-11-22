@@ -41,24 +41,44 @@ function SequencePlayerView({ parts, masterVideoRef, baseVideoStyle, onUnsupport
     let player: SequencePlayer | undefined;
     let destroyed = false;
 
+    // drift correction state: 0 = playing at the clock's rate, otherwise the direction we're catching up in
+    let correcting = 0;
+    const setRate = (rate: number) => { if (video.playbackRate !== rate) video.playbackRate = rate; };
     const follow = () => {
       if (player == null) return;
-      video.volume = master.volume;
-      video.playbackRate = master.playbackRate;
+      if (video.volume !== master.volume) video.volume = master.volume;
       if (master.paused) {
+        correcting = 0;
+        setRate(master.playbackRate);
         player.pause();
         player.seek(master.currentTime);
-      } else {
-        // correct drift while playing
-        if (Math.abs(player.getCurrentTime() - master.currentTime) > 0.15) player.seek(master.currentTime);
-        if (video.paused) player.play().catch(() => undefined);
+        return;
       }
+      // While playing, follow the clock by playing a little faster or slower for a moment, not by seeking (a seek stalls this
+      // player for longer than the drift it corrects, so it jumped every quarter second) and not by changing the rate all the time
+      // (every rate change makes Chromium skip a frame). Only a large difference (a stall) is corrected by seeking.
+      const drift = master.currentTime - player.getCurrentTime();
+      if (Math.abs(drift) > 1) {
+        correcting = 0;
+        setRate(master.playbackRate);
+        player.seek(master.currentTime);
+      } else if (correcting === 0 && Math.abs(drift) > 0.1) {
+        correcting = Math.sign(drift);
+        setRate(master.playbackRate * (1 + correcting * 0.05));
+      } else if (correcting !== 0 && (Math.abs(drift) < 0.02 || Math.sign(drift) !== correcting)) {
+        correcting = 0;
+        setRate(master.playbackRate);
+      }
+      if (video.paused) player.play().catch(() => undefined);
     };
-    const events = ['seeking', 'seeked', 'play', 'pause', 'ratechange', 'volumechange'] as const;
+    // a seek on the clock is always followed by a seek here
+    const onSeeking = () => player?.seek(master.currentTime);
+    master.addEventListener('seeking', onSeeking);
+    const events = ['seeked', 'play', 'pause', 'ratechange', 'volumechange'] as const;
     events.forEach((event) => master.addEventListener(event, follow));
     const interval = setInterval(() => { if (!master.paused) follow(); }, 250);
 
-    (async () => {
+    const start = async () => {
       const created = await createSequencePlayer({ video, parts, load: loadPartStream });
       if (destroyed) {
         created?.destroy();
@@ -69,8 +89,27 @@ function SequencePlayerView({ parts, masterVideoRef, baseVideoStyle, onUnsupport
         return;
       }
       player = created;
+      // reachable from the page for diagnostics and the end-to-end tests
+      Object.assign(video, { sequencePlayer: created });
       follow();
-    })().catch((err: unknown) => {
+    };
+    // The decoder can fail now and then (seen once in three runs: VideoToolbox -12909 after a part was put back in front of the
+    // next one, when seeking back). The element is then dead, so start over where the clock is, a few times at most.
+    let restarts = 0;
+    const onError = () => {
+      if (video.error == null || player == null) return; // (not ours, e.g. while starting over)
+      console.warn('Sequence player decode error, restarting', video.error?.message);
+      player?.destroy();
+      player = undefined;
+      restarts += 1;
+      if (restarts > 3) {
+        onUnsupported();
+        return;
+      }
+      start().catch((err: unknown) => console.error('Sequence player failed', err));
+    };
+    video.addEventListener('error', onError);
+    start().catch((err: unknown) => {
       console.error('Sequence player failed', err);
       onUnsupported();
     });
@@ -79,6 +118,8 @@ function SequencePlayerView({ parts, masterVideoRef, baseVideoStyle, onUnsupport
       destroyed = true;
       clearInterval(interval);
       events.forEach((event) => master.removeEventListener(event, follow));
+      master.removeEventListener('seeking', onSeeking);
+      video.removeEventListener('error', onError);
       player?.destroy();
     };
   }, [masterVideoRef, onUnsupported, parts]);

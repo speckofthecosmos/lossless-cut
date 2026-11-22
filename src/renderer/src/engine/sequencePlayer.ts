@@ -42,6 +42,7 @@ export async function createSequencePlayer({ video, parts, load }: { video: HTML
   const mediaSource = new MediaSource();
   const objectUrl = URL.createObjectURL(mediaSource);
   const buffers = new Map<'video' | 'audio', SourceBuffer>();
+  const mimes = new Map<'video' | 'audio', string>();
   const buffered = new Set<number>();
   let queue = Promise.resolve();
   let destroyed = false;
@@ -54,15 +55,22 @@ export async function createSequencePlayer({ video, parts, load }: { video: HTML
     const buffer = mediaSource.addSourceBuffer(stream.mime);
     buffer.mode = 'segments';
     buffers.set(track, buffer);
+    mimes.set(track, stream.mime);
   }
   mediaSource.duration = sequenceLead + duration;
 
   async function append(track: 'video' | 'audio', stream: PartStream, i: number) {
     const buffer = buffers.get(track);
     if (buffer == null || destroyed) return;
-    const start = sequenceLead + timing.starts[i]!;
-    // a part with another codec (e.g. HEVC after H.264)
-    buffer.changeType(stream.mime);
+    // Each part is placed a hair early. If a part's last frame ended even a microsecond after the next part's first frame
+    // (firstPts comes rounded from ffprobe), appending the earlier part after the later one (which happens after seeking)
+    // would remove that first frame, and with it the next part's whole first group of pictures (seen: 1 s missing)
+    const start = sequenceLead + timing.starts[i]! - 0.0001;
+    // a part with another codec (e.g. HEVC after H.264). Only then: changeType makes the buffer wait for a new start, and was seen to drop the next group of pictures
+    if (mimes.get(track) !== stream.mime) {
+      buffer.changeType(stream.mime);
+      mimes.set(track, stream.mime);
+    }
     if (track === 'audio') {
       // audio usually runs a little past the part's end (encoder padding): cut it there, so it doesn't overwrite the next part's start
       buffer.appendWindowEnd = Infinity;
@@ -82,7 +90,9 @@ export async function createSequencePlayer({ video, parts, load }: { video: HTML
     // a dozen seconds ahead is plenty to play smoothly (each part is a quick remux), and keeps the remuxing from competing with playback
     const { toAdd, toRemove } = planBuffer(timing, { t, buffered, ahead: 12, behind: 3, keepAhead: 60, keepBehind: 20 });
     for (const i of toRemove) {
-      const start = sequenceLead + timing.starts[i]!;
+      // a little inside the part: removing the next part's first frame (it sits at this part's end, give or take rounding)
+      // would remove that part's whole first group of pictures (seen: 1 s missing after seeking far and back)
+      const start = sequenceLead + timing.starts[i]! - 0.001;
       for (const buffer of buffers.values()) {
         buffer.remove(start, start + timing.lengths[i]!);
         await whenUpdated(buffer); // eslint-disable-line no-await-in-loop
@@ -146,6 +156,10 @@ export async function createSequencePlayer({ video, parts, load }: { video: HTML
     pause: () => element.pause(),
     /** Resolves when everything around `t` is buffered */
     ensureBuffered,
+    /** What each track has buffered, in output time (for diagnostics and tests) */
+    getBufferedRanges: () => Object.fromEntries([...buffers].map(([track, buffer]) => [track, Array.from({ length: buffer.buffered.length }, (_x, i) => [buffer.buffered.start(i) - sequenceLead, buffer.buffered.end(i) - sequenceLead])])),
+    /** Indexes of the parts in the buffers */
+    getBufferedParts: () => [...buffered].toSorted((a, b) => a - b),
     destroy,
   };
 }
