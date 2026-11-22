@@ -9,9 +9,9 @@ import { Trans, useTranslation } from 'react-i18next';
 import { FaLink } from 'react-icons/fa';
 
 import TextInput from '../components/TextInput';
-import { detectSceneChanges as ffmpegDetectSceneChanges, readFrames, mapTimesToSegments, findKeyframeNearTime } from '../ffmpeg';
+import { detectSceneChanges as ffmpegDetectSceneChanges, readFrames, mapTimesToSegments, findKeyframeNearTime, getStreamFps } from '../ffmpeg';
 import { getFileSize, shuffleArray } from '../util';
-import { errorToast } from '../swal';
+import getSwal, { errorToast } from '../swal';
 import { createNumSegments as createNumSegmentsDialog, createFixedByteSixedSegments as createFixedByteSixedSegmentsDialog, createRandomSegments as createRandomSegmentsDialog, labelSegmentDialog, askForAlignSegments, selectSegmentsByLabelDialog, askForSegmentDuration, toastError } from '../dialogs';
 import { createSegment, sortSegments, invertSegments, combineOverlappingSegments as combineOverlappingSegments2, combineSelectedSegments as combineSelectedSegments2, isDurationValid, addSegmentColorIndex, filterNonMarkers, makeDurationSegments, isInitialSegment } from '../segments';
 import type { FfmpegDialog } from '../ffmpegParameters';
@@ -33,9 +33,10 @@ import { editSegmentByExpressionHelpUrl, selectSegmentByExpressionHelpUrl } from
 import type { Segment as ScopeSegment } from '../../../common/userTypes';
 import type { FfmpegHwAccel } from '../../../common/types';
 import mainApi from '../mainApi';
+import { maxLoopDetectDuration } from '../../../common/loopDetect';
 
 const remote = window.require('@electron/remote');
-const { ffmpeg: { blackDetect, silenceDetect } } = remote.require('./index.js');
+const { ffmpeg: { blackDetect, silenceDetect, detectLoop: ffmpegDetectLoop } } = remote.require('./index.js');
 
 const offsetSegments = (segments: DefiniteSegmentBase[], offset: number) => segments.map((s) => ({ start: s.start + offset, end: s.end + offset }));
 
@@ -343,6 +344,37 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
     invariant(minChange != null);
     await detectSegments({ name: 'sceneChanges', workingText: i18n.t('Detecting scene changes'), errorText: i18n.t('Failed to detect scene changes'), fn: async (onSegmentDetected) => ffmpegDetectSceneChanges({ filePath, streamId: activeVideoStreamIndex, minChange, onProgress: setProgress, onSegmentDetected, from: start, to: end, ffmpegHwaccel }) });
   }, [activeVideoStreamIndex, currentCutSegOrWholeTimeline, deleteCurrentCutSeg, detectSegments, ffmpegHwaccel, filePath, getFfmpegParameters, setFfmpegParametersForDialog, setProgress, showParametersDialog]);
+
+  const detectLoop = useCallback(async () => {
+    const { start, end, duration } = currentCutSegOrWholeTimeline;
+    if (!videoStream || filePath == null) return;
+    if (duration > maxLoopDetectDuration) {
+      getSwal().toast.fire({ icon: 'info', title: i18n.t('Loop detection searches at most {{seconds}} seconds. Mark a segment around the part to search, and try again.', { seconds: maxLoopDetectDuration }) });
+      return;
+    }
+    // frames are read at this rate, so any rate works (the search slows with the square of the frame count)
+    const fps = Math.min(getStreamFps(videoStream) ?? 30, 60);
+    await detectSegments({
+      name: 'loop',
+      workingText: i18n.t('Detecting repeated loop'),
+      errorText: i18n.t('Failed to detect repeated loop'),
+      fn: async () => {
+        const { ffmpegArgs, loopLength, keepRanges } = await ffmpegDetectLoop({ filePath, streamId: activeVideoStreamIndex, fps, onProgress: setProgress, from: start, to: end, ffmpegHwaccel });
+        if (loopLength == null) {
+          getSwal().toast.fire({ icon: 'info', title: i18n.t('No repeated loop found') });
+        } else {
+          // all at once, so that one undo restores the previous segments (the initial segment is replaced anyway)
+          if (!currentCutSeg?.initial) deleteCurrentCutSeg();
+          loadCutSegments({ segments: keepRanges, append: true, getNextCurrentSegIndex: (edl) => edl.length - keepRanges.length, clampDuration: fileDuration });
+          seekAbs(keepRanges[0]!.start);
+          const seconds = loopLength.toFixed(2);
+          const title = i18n.t(keepRanges.length > 1 ? 'Found a loop of {{seconds}} seconds. Export with "Merge cuts" to get one pass of it.' : 'Found a loop of {{seconds}} seconds. Export the segment to get one pass of it.', { seconds });
+          getSwal().toast.fire({ icon: 'success', title });
+        }
+        return { ffmpegArgs };
+      },
+    });
+  }, [activeVideoStreamIndex, currentCutSeg, currentCutSegOrWholeTimeline, deleteCurrentCutSeg, detectSegments, ffmpegHwaccel, fileDuration, filePath, loadCutSegments, seekAbs, setProgress, videoStream]);
 
   const createSegmentsFromKeyframes = useCallback(async () => {
     const { start, end } = currentCutSegOrWholeTimeline;
@@ -963,6 +995,7 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
     detectBlackScenes,
     detectSilentScenes,
     detectSceneChanges,
+    detectLoop,
     removeSegment,
     invertAllSegments,
     fillSegmentsGaps,
