@@ -471,6 +471,10 @@ const KeyboardShortcuts = memo(({
         name: t('Detect scene changes'),
         category: segmentsAndCutpointsCategory,
       },
+      detectLoop: {
+        name: t('Detect repeated loop'),
+        category: segmentsAndCutpointsCategory,
+      },
       shuffleSegments: {
         name: t('Shuffle segments order'),
         category: segmentsAndCutpointsCategory,

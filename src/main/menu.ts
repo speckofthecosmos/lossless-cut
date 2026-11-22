@@ -432,6 +432,12 @@ export default ({ app, mainWindow, newVersion, isStoreBuild, openExternal }: {
           },
         },
         {
+          label: esc(t('Detect repeated loop')),
+          click() {
+            mainWindow.webContents.send('detectLoop');
+          },
+        },
+        {
           label: esc(t('Read all keyframes')),
           click() {
             mainWindow.webContents.send('readAllKeyframes');

@@ -18,6 +18,7 @@ import { parseFfmpegProgressLine } from './progress.js';
 import { formatFfmpegNumber, getFixChannelLayoutFilter, getHwaccelArgs, parseFfprobeDuration } from '../common/util.js';
 import { getFfmpegJpegQuality, parseBlackDetectLine, parseSilenceDetectLine } from './ffmpegUtil.js';
 import { throwIfDisabledNetworking } from './networking.js';
+import { findLoop, loopThumbHeight, loopThumbWidth, maxLoopDetectDuration } from '../common/loopDetect.js';
 
 
 // cannot use process.kill: https://github.com/sindresorhus/execa/issues/1177
@@ -435,6 +436,43 @@ export async function silenceDetect({ streamId, filterOptions, ...rest }: {
       '-filter:a', `silencedetect=${mapFilterOptions(filterOptions)}`,
     ],
   });
+}
+
+/**
+Finds a repeated loop between `from` and `to` (see `findLoop`).
+`keepRanges` are the parts to keep, in play order (the whole range if there's no loop, or it's too long to search).
+*/
+export async function detectLoop({ filePath, streamId, fps, onProgress, from, to, ffmpegHwaccel }: {
+  filePath: string,
+  streamId: number | undefined,
+  fps: number,
+  onProgress?: ((p: number) => void) | undefined,
+  from: number,
+  to: number,
+  ffmpegHwaccel: FfmpegHwAccel,
+}) {
+  if (to - from > maxLoopDetectDuration) return { ffmpegArgs: [], loopLength: undefined, keepRanges: [{ start: from, end: to }] };
+
+  const args = [
+    '-hide_banner',
+    ...getHwaccelArgs(ffmpegHwaccel),
+    ...getInputSeekArgs({ filePath, from, to }),
+    '-map', streamId != null ? `0:${streamId}` : 'v:0',
+    // fps filter, so that frame n is at n / fps also for variable frame rate video
+    '-filter:v', `fps=${fps},scale=${loopThumbWidth}:${loopThumbHeight},format=gray`,
+    '-f', 'rawvideo', '-',
+  ];
+  const process = runFfmpegProcess(args);
+  if (onProgress) handleProgress(process, to - from, onProgress);
+  const { stdout } = await process;
+
+  const loop = findLoop(stdout, fps);
+  if (loop == null) return { ffmpegArgs: args, loopLength: undefined, keepRanges: [{ start: from, end: to }] };
+  return {
+    ffmpegArgs: args,
+    loopLength: loop.periodFrames / fps,
+    keepRanges: loop.ranges.map(([start, end]) => ({ start: from + start / fps, end: from + end / fps })),
+  };
 }
 
 function getQualityOpts({ captureFormat, quality }: { captureFormat: CaptureFormat, quality: number }) {
