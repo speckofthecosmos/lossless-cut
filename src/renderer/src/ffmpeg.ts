@@ -15,8 +15,11 @@ import { parseSrt, parseSrtToSegments } from './edlFormats';
 import { UnsupportedFileError, UserFacingError } from '../errors';
 import mainApi from './mainApi';
 import { parseFfprobeDuration } from '../../common/util';
+import { parseFfconcat } from './util/ffconcat';
+import { dirname, resolve } from './util/path';
 
 const { ffmpeg } = window.require('@electron/remote').require('./index.js');
+const { readFile } = window.require('node:fs/promises');
 
 const { renderWaveformPng, mapTimesToSegments, detectSceneChanges, captureFrames, captureFrameToFile, captureFrameToClipboard, getFfCommandLine, runFfmpegConcat, runFfmpegWithProgress, getDuration, abortFfmpegs, runFfmpeg, runFfprobe, getFfmpegPath, setCustomFfPath, checkFfExists } = ffmpeg;
 
@@ -303,10 +306,9 @@ async function determineSourceFileFormat(ffprobeFormatsStr: string | undefined, 
   }
 }
 
-export async function getDefaultOutFormat({ filePath, fileMeta: { format } }: { filePath: string, fileMeta: { format: Pick<FFprobeFormat, 'format_name'> } }) {
-  const assumedFormat = await determineSourceFileFormat(format.format_name, filePath);
-
-  return mapInputToOutputFormat(assumedFormat);
+export async function readFfconcatParts(filePath: string) {
+  const parts = parseFfconcat(await readFile(filePath, 'utf8'));
+  return parts.map((part) => ({ ...part, path: resolve(dirname(filePath), part.path) }));
 }
 
 export async function readFileFfprobeMeta(filePath: string) {
@@ -341,6 +343,23 @@ export async function readFileFfprobeMeta(filePath: string) {
     }
     throw err;
   }
+}
+
+export async function getDefaultOutFormat({ filePath, fileMeta: { format } }: { filePath: string, fileMeta: { format: Pick<FFprobeFormat, 'format_name'> } }) {
+  let formatFilePath = filePath;
+  let formatName = format.format_name;
+  // FFmpeg can read an ffconcat script (concat demuxer) but not write one, so use the format of its first file
+  if (formatName === 'concat') {
+    const [firstPart] = await readFfconcatParts(filePath);
+    if (firstPart != null) {
+      formatFilePath = firstPart.path;
+      formatName = (await readFileFfprobeMeta(firstPart.path)).format.format_name;
+    }
+  }
+
+  const assumedFormat = await determineSourceFileFormat(formatName, formatFilePath);
+
+  return mapInputToOutputFormat(assumedFormat);
 }
 
 export type FileFfprobeMeta = Awaited<ReturnType<typeof readFileFfprobeMeta>>;
