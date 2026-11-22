@@ -6,12 +6,18 @@ export type ConcatProblemValue = string | number | undefined;
 export type ConcatProblem = {
   index: number,
 } & ({
-  type: 'extraneous',
+  type: 'extraneous' | 'missing',
 } | {
   type: 'parameter_mismatch',
   key: string,
   values: [ConcatProblemValue, ConcatProblemValue],
 });
+
+/** Display rotation in degrees (0, 90, 180 or 270) */
+export function getStreamRotation(stream: Pick<FFprobeStream, 'side_data_list'>) {
+  const rotation = stream.side_data_list?.find((sideData) => sideData.rotation != null)?.rotation ?? 0;
+  return ((Math.round(rotation) % 360) + 360) % 360;
+}
 
 /**
 Checks whether the files can be merged losslessly (concat demuxer with stream copy), by comparing each stream
@@ -46,6 +52,14 @@ export function getConcatProblems(files: (readonly [string, { ffprobeMeta: { str
           addProblem(path, { type: 'parameter_mismatch', index: stream.index, key, values: [referenceVal, val] });
         }
       });
+      // a rotation (display matrix) is not applied per file when merging, so a rotated file would play sideways
+      if (stream.codec_type === 'video' && getStreamRotation(stream) !== getStreamRotation(referenceStream)) {
+        addProblem(path, { type: 'parameter_mismatch', index: stream.index, key: 'rotation', values: [getStreamRotation(referenceStream), getStreamRotation(stream)] });
+      }
+    });
+    // a file that lacks a track of the first file (e.g. no audio) leaves a gap in that track, so the tracks go out of sync
+    firstFileMeta.ffprobeMeta.streams.slice(streams.length).forEach((referenceStream) => {
+      addProblem(path, { type: 'missing', index: referenceStream.index });
     });
   });
   return problems;
