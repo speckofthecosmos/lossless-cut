@@ -6,6 +6,15 @@ export const parseFfprobeDuration = (durationStr: string | undefined) => (
 
 export const getHwaccelArgs = (hwaccel: FfmpegHwAccel) => (hwaccel !== 'none' ? ['-hwaccel', hwaccel] : []);
 
+export const isFfconcatPath = (path: string) => path.toLowerCase().endsWith('.ffconcat');
+
+// An ffconcat script (e.g. a group of files) refers to its files by absolute path, which the concat demuxer only allows with `-safe 0`.
+// `-safe` is a concat demuxer option, so ffmpeg refuses it for any other input
+export const getInputArgs = (path: string) => [
+  ...(isFfconcatPath(path) ? ['-f', 'concat', '-safe', '0'] : []),
+  '-i', path,
+];
+
 // Used to be 5, but we recently increased to 6 because https://github.com/mifi/lossless-cut/issues/2838
 // I don't remember why 5 was chosen initially, but if we don't truncate, ffmpeg can sometimes give an error when too many decimal places are used in the time argument, see:
 export const formatFfmpegNumber = (time: number) => time.toFixed(6);
