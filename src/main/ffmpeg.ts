@@ -625,6 +625,52 @@ export async function captureFrameToFile({ timestamp, videoPath, outPath, qualit
 }
 
 
+const h264ProfileIdc: Record<string, number> = { Baseline: 66, 'Constrained Baseline': 66, Main: 77, Extended: 88, High: 100, 'High 10': 110, 'High 4:2:2': 122, 'High 4:4:4 Predictive': 244 };
+const toHex = (n: number) => n.toString(16).padStart(2, '0');
+
+/** The RFC 6381 codec string of a stream, for MediaSource.isTypeSupported, or undefined if it isn't one that Chromium's MediaSource plays */
+function getMseCodec({ codec_name: codecName, profile, level }: { codec_name?: string, profile?: string, level?: number }) {
+  if (codecName === 'h264') return `avc1.${toHex(h264ProfileIdc[profile ?? ''] ?? 100)}00${toHex(level ?? 40)}`;
+  if (codecName === 'hevc') return `hvc1.${profile === 'Main 10' ? 2 : 1}.6.L${level ?? 93}.B0`;
+  if (codecName === 'vp9') return 'vp09.00.40.08';
+  if (codecName === 'av1') return 'av01.0.08M.08';
+  if (codecName === 'aac') return profile === 'HE-AAC' ? 'mp4a.40.5' : 'mp4a.40.2';
+  if (codecName === 'opus') return 'opus';
+  if (codecName === 'flac') return 'flac';
+  if (codecName === 'mp3') return 'mp4a.6B';
+  return undefined;
+}
+
+/**
+One track of a file as a fragmented MP4 (stream copy) for MediaSource, for playing a list of files back to back at full quality
+(see sequencePlayer). `outpoint`: stop there (a file cut short without re-encoding). Audio that MediaSource can't play (e.g. PCM)
+is encoded to AAC, for the preview only. `firstPts`: the time of the first frame in the stream (e.g. the B-frame delay).
+*/
+export async function readSequencePartStream({ path, track, outpoint }: { path: string, track: 'video' | 'audio', outpoint?: number | undefined }) {
+  const select = track === 'video' ? 'v:0' : 'a:0';
+  const { stdout: probeOut } = await runFfprobe(['-v', 'error', ...getInputArgs(path), '-select_streams', select, '-show_entries', 'stream=codec_name,profile,level:packet=pts_time,dts_time', '-read_intervals', '%+#8', '-of', 'json'], { logCli: false });
+  const probed: { streams?: { codec_name?: string, profile?: string, level?: number }[], packets?: { pts_time?: string, dts_time?: string }[] } = JSON.parse(new TextDecoder().decode(probeOut));
+  const [stream] = probed.streams ?? [];
+  if (stream == null) return undefined;
+  const reencodeAudio = track === 'audio' && getMseCodec(stream) == null;
+  const codec = reencodeAudio ? 'mp4a.40.2' : getMseCodec(stream);
+  if (codec == null) return undefined;
+  const times = (key: 'pts_time' | 'dts_time') => (probed.packets ?? []).map((p) => Number(p[key])).filter((t) => Number.isFinite(t));
+  // the remuxed stream starts decoding at 0, so its first frame is shown this much later
+  const firstPts = reencodeAudio ? 0 : Math.max(0, Math.min(...times('pts_time')) - Math.min(...times('dts_time')));
+
+  const { stdout } = await runFfmpegProcess([
+    '-hide_banner', '-loglevel', 'error',
+    ...getInputArgs(path),
+    ...(outpoint != null ? ['-t', formatFfmpegNumber(outpoint)] : []),
+    '-map', `0:${select}`,
+    ...(reencodeAudio ? ['-c:a', 'aac', '-b:a', '160k'] : ['-c', 'copy']),
+    '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
+    '-f', 'mp4', '-',
+  ], undefined, { logCli: false });
+  return { data: stdout, firstPts: Number.isFinite(firstPts) ? firstPts : 0, mime: `${track}/mp4; codecs="${codec}"` };
+}
+
 async function readFormatData(filePath: string): Promise<FFprobeFormat> {
   logger.info('readFormatData', filePath);
 

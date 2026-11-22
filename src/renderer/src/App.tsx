@@ -24,7 +24,7 @@ import useBatchFileGroups, { describeGroup, readGroup } from './hooks/useBatchFi
 import useBatchAnalysis from './hooks/useBatchAnalysis';
 import useEditList from './hooks/useEditList';
 import type { FfconcatPart } from './util/ffconcat';
-import { getGroupSegments, getSegmentPieces, summarizeGroup } from './util/series';
+import { getGroupSegments, getPartLength, getSegmentPieces, summarizeGroup } from './util/series';
 import useKeyframes from './hooks/useKeyframes';
 import useWaveform from './hooks/useWaveform';
 import useKeyboard from './hooks/useKeyboard';
@@ -38,6 +38,7 @@ import { UserSettingsContext, SegColorsContext, AppContext } from './contexts';
 
 import NoFileLoaded from './NoFileLoaded';
 import MediaSourcePlayer from './MediaSourcePlayer';
+import SequencePlayerView from './SequencePlayerView';
 import TopMenu from './TopMenu';
 import LastCommands from './LastCommands';
 import StreamsSelector from './StreamsSelector';
@@ -200,6 +201,10 @@ function App() {
   const [selectedBatchFiles, setSelectedBatchFiles] = useState<string[]>([]);
   // the parts of the open file if it is a group of files made by LosslessCut (e.g. a series)
   const [groupParts, setGroupParts] = useState<FfconcatPart[]>();
+  // a group plays at full quality with the sequence player, unless its files can't be played that way (then FFmpeg-assisted playback)
+  const [sequenceUnsupported, setSequenceUnsupported] = useState(false);
+  const sequenceParts = useMemo(() => groupParts?.map((part) => ({ path: part.path, length: getPartLength(part), outpoint: part.outpoint })), [groupParts]);
+  const onSequenceUnsupported = useCallback(() => setSequenceUnsupported(true), []);
   // the group actions are made further down, but are needed when opening files
   const groupActionsRef = useRef<{ openAsSeries?: (paths?: string[]) => Promise<void>, removeGroupFiles?: (path: string) => Promise<void> }>({});
   // in list mode: where each item starts in the output (seconds)
@@ -1572,6 +1577,7 @@ function App() {
       resetState();
       clearSegColorCounter();
       setGroupParts(groupPartsNew?.some((part) => part.source != null) ? groupPartsNew : undefined);
+      setSequenceUnsupported(false);
 
       if (existingHtml5FriendlyFile) {
         console.log('Found existing html5 friendly file', existingHtml5FriendlyFile.path);
@@ -2749,7 +2755,8 @@ function App() {
                         {renderSubtitles()}
                       </video>
 
-                      {filePath != null && compatPlayerEnabled && <MediaSourcePlayer rotate={effectiveRotation} filePath={filePath} videoStream={activeVideoStream} audioStreams={activeAudioStreams} masterVideoRef={videoRef} mediaSourceQuality={mediaSourceQuality} ffmpegHwaccel={ffmpegHwaccel} baseVideoStyle={mainVideoStyle} />}
+                      {filePath != null && compatPlayerEnabled && sequenceParts != null && !sequenceUnsupported && <SequencePlayerView parts={sequenceParts} masterVideoRef={videoRef} baseVideoStyle={mainVideoStyle} onUnsupported={onSequenceUnsupported} />}
+                      {filePath != null && compatPlayerEnabled && (sequenceParts == null || sequenceUnsupported) && <MediaSourcePlayer rotate={effectiveRotation} filePath={filePath} videoStream={activeVideoStream} audioStreams={activeAudioStreams} masterVideoRef={videoRef} mediaSourceQuality={mediaSourceQuality} ffmpegHwaccel={ffmpegHwaccel} baseVideoStyle={mainVideoStyle} />}
                     </div>
 
                     {bigWaveformEnabled && <BigWaveform waveforms={waveforms} relevantTime={relevantTime} playing={playing} fileDurationNonZero={fileDurationNonZero} zoom={zoomUnrounded} seekRel={seekRel} darkMode={darkMode} />}

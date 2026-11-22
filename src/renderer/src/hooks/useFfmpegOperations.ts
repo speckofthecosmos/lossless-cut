@@ -1061,7 +1061,9 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
       // This is just a fast way of generating an empty dummy file
       '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
       '-t', String(duration),
-      ...flacEncodeArgs,
+      // A group's stand-in is the clock of the full quality sequence player: small FLAC frames, so that it seeks to the frame
+      // (with 4608 samples per frame it lands up to 0.1 s early)
+      ...(isFfconcatPath(filePathArg) ? ['-acodec', 'flac', '-frame_size', '256'] : flacEncodeArgs),
       '-y', outPath,
     ];
 
