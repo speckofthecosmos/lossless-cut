@@ -25,6 +25,7 @@ import HighlightedText from './HighlightedText';
 import type { FileStats } from '../types';
 import OutDirSelector from './OutDirSelector';
 import { basename } from '../util/path';
+import { getConcatProblems } from '../util/concat';
 
 
 const rowStyle: CSSProperties = {
@@ -36,9 +37,6 @@ function Alert({ text }: { text: string }) {
     <div style={{ marginBottom: '1em' }}><FaExclamationTriangle style={{ color: warningColor, verticalAlign: 'middle', marginRight: '.2em' }} /> {text}</div>
   );
 }
-
-// eslint-disable-next-line unicorn-js/prefer-smaller-scope -- TODO fix (new rule in @mifi/lint-config)
-type ProblemValue = string | number | undefined;
 
 function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMergedFileTemplate, generateMergedFileNames, onConcat, alwaysConcatMultipleFiles, setAlwaysConcatMultipleFiles, fileFormat, setFileFormat, detectedFileFormat, setDetectedFileFormat, onOutputFormatUserChange }: {
   isShown: boolean,
@@ -124,46 +122,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
     return filtered.length === paths.length ? filtered : undefined;
   }, [allFilesMeta, paths]);
 
-  const problemsByFile = useMemo(() => {
-    type Problem = {
-      index: number,
-    } & ({
-      type: 'extraneous',
-    } | {
-      type: 'parameter_mismatch',
-      key: string,
-      values: [ProblemValue, ProblemValue],
-    });
-    if (!matchingFilesMeta) return {};
-    const allFilesMetaExceptFirstFile = matchingFilesMeta.slice(1);
-    const [, firstFileMeta] = matchingFilesMeta[0]!;
-    const problems: Record<string, Problem[]> = {};
-
-    function addProblem(path: string, error: Problem) {
-      problems[path] ??= [];
-      problems[path].push(error);
-    }
-
-    allFilesMetaExceptFirstFile.forEach(([path, { ffprobeMeta: { streams } }]) => {
-      streams.forEach((stream, i) => {
-        const referenceStream = firstFileMeta.ffprobeMeta.streams[i];
-        if (!referenceStream) {
-          addProblem(path, { type: 'extraneous', index: stream.index });
-          return;
-        }
-        // check all these parameters
-        // avg_frame_rate is not checked, because it often differs slightly between files that merge fine https://github.com/mifi/lossless-cut/issues/2759
-        (['codec_name', 'width', 'height', 'pix_fmt', 'level', 'profile', 'sample_fmt', 'r_frame_rate', 'time_base'] as const).forEach((key) => {
-          const val = stream[key];
-          const referenceVal = referenceStream[key];
-          if (val !== referenceVal) {
-            addProblem(path, { type: 'parameter_mismatch', index: stream.index, key, values: [String(val), referenceVal] });
-          }
-        });
-      });
-    });
-    return problems;
-  }, [matchingFilesMeta]);
+  const problemsByFile = useMemo(() => (matchingFilesMeta ? getConcatProblems(matchingFilesMeta) : {}), [matchingFilesMeta]);
 
   useEffect(() => {
     if (!isShown) return undefined;
