@@ -348,7 +348,8 @@ export type FileStream = FileFfprobeMeta['streams'][number];
 
 export async function renderThumbnail(filePath: string, timestamp: number, signal: AbortSignal, height = 200) {
   const args = [
-    '-ss', String(timestamp),
+    // `-ss 0` on a single JPEG makes ffmpeg output nothing
+    ...(timestamp > 0 ? ['-ss', String(timestamp)] : []),
     '-i', filePath,
     '-vf', `scale=-2:${height}`,
     '-f', 'image2',
@@ -358,6 +359,7 @@ export async function renderThumbnail(filePath: string, timestamp: number, signa
   ];
 
   const { stdout } = await runFfmpeg(args, { cancelSignal: signal }, { logCli: false });
+  if (stdout.length === 0) throw new Error('No frame to make a thumbnail from');
 
   const blob = safeCreateBlob(stdout, { type: 'image/jpeg' });
   return URL.createObjectURL(blob);
