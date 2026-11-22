@@ -346,11 +346,11 @@ export async function readFileFfprobeMeta(filePath: string) {
 export type FileFfprobeMeta = Awaited<ReturnType<typeof readFileFfprobeMeta>>;
 export type FileStream = FileFfprobeMeta['streams'][number];
 
-async function renderThumbnail(filePath: string, timestamp: number, signal: AbortSignal) {
+export async function renderThumbnail(filePath: string, timestamp: number, signal: AbortSignal, height = 200) {
   const args = [
     '-ss', String(timestamp),
     '-i', filePath,
-    '-vf', 'scale=-2:200',
+    '-vf', `scale=-2:${height}`,
     '-f', 'image2',
     '-vframes', '1',
     '-q:v', '10',

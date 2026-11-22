@@ -1,5 +1,5 @@
 import type { CSSProperties, MouseEventHandler } from 'react';
-import { memo, useRef, useMemo, useCallback } from 'react';
+import { memo, useRef, useMemo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FaFile, FaTimes } from 'react-icons/fa';
 import { useSortable } from '@dnd-kit/sortable';
@@ -8,7 +8,7 @@ import { CSS } from '@dnd-kit/utilities';
 import useContextMenu from '../hooks/useContextMenu';
 import { dangerColor, primaryColor, primaryTextColor } from '../colors';
 
-function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, dragging }: {
+function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, dragging, showThumbnail, thumbnailUrl, onThumbnailVisible, onThumbnailHidden }: {
   path: string,
   index: number,
   isOpen?: boolean,
@@ -17,6 +17,10 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
   onSelect?: (a: string) => void,
   onDelete?: (a: string) => void,
   dragging?: boolean,
+  showThumbnail?: boolean,
+  thumbnailUrl?: string | undefined,
+  onThumbnailVisible?: (a: string) => void,
+  onThumbnailHidden?: (a: string) => void,
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -34,6 +38,21 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
       easing: 'ease-in-out',
     },
   });
+
+  // Only render a thumbnail when the row is (nearly) visible, because the list can have hundreds of files
+  useEffect(() => {
+    const node = ref.current;
+    if (!showThumbnail || !onThumbnailVisible || !onThumbnailHidden || !node) return undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) onThumbnailVisible(path);
+      else onThumbnailHidden(path);
+    }, { rootMargin: '100px' });
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      onThumbnailHidden(path);
+    };
+  }, [showThumbnail, onThumbnailVisible, onThumbnailHidden, path]);
 
   const setRef = useCallback((node: HTMLDivElement | null) => {
     sortable.setNodeRef(node);
@@ -77,7 +96,18 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
       title={path}
       onClick={handleClick}
     >
-      <FaFile style={{ color: isSelected ? primaryTextColor : undefined, flexShrink: 0, fontSize: '1em', marginRight: '.1em' }} />
+      {showThumbnail ? (
+        // fixed size so the rows don't change height when the thumbnails arrive
+        <div style={{ width: '4em', height: '2.3em', flexShrink: 0, marginRight: '.3em', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--gray-4)', borderRadius: '.2em', overflow: 'hidden' }}>
+          {thumbnailUrl != null ? (
+            <img src={thumbnailUrl} alt="" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+          ) : (
+            <FaFile style={{ color: isSelected ? primaryTextColor : 'var(--gray-9)', fontSize: '1em' }} />
+          )}
+        </div>
+      ) : (
+        <FaFile style={{ color: isSelected ? primaryTextColor : undefined, flexShrink: 0, fontSize: '1em', marginRight: '.1em' }} />
+      )}
       <div style={{ flexShrink: 0, marginRight: '.1em' }}>{index + 1}.</div>
       <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', direction: 'rtl' }}>
         <span style={{ direction: 'ltr', unicodeBidi: 'isolate', display: 'inline-block' }}>{name}</span>

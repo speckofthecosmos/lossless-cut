@@ -126,6 +126,7 @@ export const configSchema = z.object({
   invertTimelineScroll: z.boolean().or(z.undefined()),
   waveformMode: waveformModeSchema.or(z.undefined()),
   thumbnailsEnabled: z.boolean(),
+  batchThumbnailsEnabled: z.boolean(),
   keyframesEnabled: z.boolean(),
   reducedMotion: z.enum(['always', 'never', 'user']),
   ffmpegHwaccel: ffmpegHwAccelSchema,
