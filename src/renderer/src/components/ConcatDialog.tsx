@@ -2,17 +2,17 @@ import type { CSSProperties, Dispatch, SetStateAction } from 'react';
 import { memo, useState, useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AiOutlineMergeCells } from 'react-icons/ai';
-import { FaQuestionCircle, FaExclamationTriangle, FaCog, FaCheck, FaInfoCircle } from 'react-icons/fa';
+import { FaQuestionCircle, FaExclamationTriangle, FaCog, FaCheck, FaInfoCircle, FaSyncAlt } from 'react-icons/fa';
 import invariant from 'tiny-invariant';
 import pMap from 'p-map';
 import { Table } from '@radix-ui/themes';
 
 import Checkbox from './Checkbox';
 import type { FileFfprobeMeta } from '../ffmpeg';
-import { readFileFfprobeMeta, getDefaultOutFormat, mapRecommendedDefaultFormat } from '../ffmpeg';
+import { readFileFfprobeMeta, getDefaultOutFormat, mapRecommendedDefaultFormat, detectLoop, getStreamFps } from '../ffmpeg';
 import OutputFormatSelect from './OutputFormatSelect';
 import useUserSettings from '../hooks/useUserSettings';
-import { isMov } from '../util/streams';
+import { isMov, getRealVideoStreams } from '../util/streams';
 import { getOutDir, readFileStats } from '../util';
 import type { FFprobeStream } from '../../../common/ffprobe';
 import Button, { DialogButton } from './Button';
@@ -26,6 +26,9 @@ import type { FileStats } from '../types';
 import OutDirSelector from './OutDirSelector';
 import { basename } from '../util/path';
 import { getConcatProblems } from '../util/concat';
+import type { ReencodeConcatFile } from '../hooks/useFfmpegOperations';
+import { maxLoopDetectDuration } from '../../../common/loopDetect';
+import { parseFfprobeDuration } from '../../../common/util';
 
 
 const rowStyle: CSSProperties = {
@@ -44,7 +47,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
   paths: string[],
   mergedFileTemplate: string,
   generateMergedFileNames: GenerateMergedOutFileNames,
-  onConcat: (a: { paths: string[], includeAllStreams: boolean, streams: FFprobeStream[], fileFormat: string, clearBatchFilesAfterConcat: boolean, generatedFileNames: GeneratedOutFileNames, reencodeFiles: { path: string, ffprobeMeta: FileFfprobeMeta }[] | undefined }) => Promise<void>,
+  onConcat: (a: { paths: string[], includeAllStreams: boolean, streams: FFprobeStream[], fileFormat: string, clearBatchFilesAfterConcat: boolean, generatedFileNames: GeneratedOutFileNames, reencodeFiles: ReencodeConcatFile[] | undefined }) => Promise<void>,
   alwaysConcatMultipleFiles: boolean,
   setAlwaysConcatMultipleFiles: (a: boolean) => void,
   fileFormat: string | undefined,
@@ -54,7 +57,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
   onOutputFormatUserChange: (newFormat: string) => void,
 }) {
   const { t } = useTranslation();
-  const { preserveMovData, setPreserveMovData, segmentsToChapters, setSegmentsToChapters, preserveMetadataOnMerge, setPreserveMetadataOnMerge, customOutDir, simpleMode, setMergedFileTemplate: setStoredMergedFileTemplate, outFormatLocked } = useUserSettings();
+  const { preserveMovData, setPreserveMovData, segmentsToChapters, setSegmentsToChapters, preserveMetadataOnMerge, setPreserveMetadataOnMerge, customOutDir, simpleMode, setMergedFileTemplate: setStoredMergedFileTemplate, outFormatLocked, ffmpegHwaccel } = useUserSettings();
 
   // Note: all state here is preserved when dialog is closed
 
@@ -63,8 +66,11 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
   const [clearBatchFilesAfterConcat, setClearBatchFilesAfterConcat] = useState(false);
   const [enableReadFileMeta, setEnableReadFileMeta] = useState(simpleMode);
   const [reencodeOnMismatch, setReencodeOnMismatch] = useState(false);
+  const [removeLoops, setRemoveLoops] = useState(false);
+  // the parts of each file to keep, or null if it has no loop
+  const [loopsByPath, setLoopsByPath] = useState<Record<string, { start: number, end: number }[] | null>>({});
   // to know whether we need to re-encode, all files must be checked
-  const checkCompatibility = enableReadFileMeta || reencodeOnMismatch;
+  const checkCompatibility = enableReadFileMeta || reencodeOnMismatch || removeLoops;
   const [uniqueSuffix, setUniqueSuffix] = useState(() => Date.now());
 
   const firstPath = useMemo(() => paths[0], [paths]);
@@ -93,6 +99,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
       // todo
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setAllFilesMeta({});
+      setLoopsByPath({});
       setTempMergedFileTemplate(defaultMergedFileTemplate);
     }
   }, [isShown, setDetectedFileFormat, setFileFormat]);
@@ -127,11 +134,45 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
   const problemsByFile = useMemo(() => (matchingFilesMeta ? getConcatProblems(matchingFilesMeta) : {}), [matchingFilesMeta]);
 
+  const numLoopsChecked = paths.filter((path) => loopsByPath[path] !== undefined).length;
+  const detectingLoops = removeLoops && numLoopsChecked < paths.length;
+  const numLoopsFound = removeLoops ? paths.filter((path) => loopsByPath[path] != null).length : 0;
+
+  // cutting out loops needs exact cuts, so then all files are re-encoded
   const reencodeFiles = useMemo(() => (
-    reencodeOnMismatch && matchingFilesMeta != null && Object.values(problemsByFile).length > 0
-      ? matchingFilesMeta.map(([path, { ffprobeMeta }]) => ({ path, ffprobeMeta }))
+    matchingFilesMeta != null && ((reencodeOnMismatch && Object.values(problemsByFile).length > 0) || numLoopsFound > 0)
+      ? matchingFilesMeta.map(([path, { ffprobeMeta }]) => ({ path, ffprobeMeta, keepRanges: (removeLoops && loopsByPath[path]) || undefined }))
       : undefined
-  ), [matchingFilesMeta, problemsByFile, reencodeOnMismatch]);
+  ), [loopsByPath, matchingFilesMeta, numLoopsFound, problemsByFile, reencodeOnMismatch, removeLoops]);
+
+  useEffect(() => {
+    if (!isShown || !removeLoops || matchingFilesMeta == null) return undefined;
+    const abortController = new AbortController();
+
+    pMap(matchingFilesMeta.filter(([path]) => loopsByPath[path] === undefined), async ([path, { ffprobeMeta }]) => {
+      abortController.signal.throwIfAborted();
+      const [videoStream] = getRealVideoStreams(ffprobeMeta.streams);
+      const duration = parseFfprobeDuration(ffprobeMeta.format.duration);
+      let keepRanges: { start: number, end: number }[] | null = null;
+      if (videoStream != null && duration != null && duration <= maxLoopDetectDuration) {
+        try {
+          const result = await detectLoop({ filePath: path, streamId: videoStream.index, fps: Math.min(getStreamFps(videoStream) ?? 30, 60), from: 0, to: duration, ffmpegHwaccel });
+          if (result.loopLength != null) keepRanges = result.keepRanges;
+        } catch (err) {
+          console.error('Loop detection failed', path, err);
+        }
+      }
+      abortController.signal.throwIfAborted();
+      setLoopsByPath((existing) => ({ ...existing, [path]: keepRanges }));
+    }, { concurrency: 4 }).catch((err: unknown) => {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      console.error(err);
+    });
+
+    return () => abortController.abort();
+  // loopsByPath is left out on purpose: it changes as files are done
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ffmpegHwaccel, isShown, matchingFilesMeta, removeLoops]);
 
   useEffect(() => {
     if (!isShown) return undefined;
@@ -217,6 +258,10 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
                   <span style={{ opacity: 0.7, marginRight: '.4em' }}>{`${index + 1}.`}</span>
 
                   <span>{basename(path)}</span>
+
+                  {removeLoops && loopsByPath[path] != null && (
+                    <span title={t('Repeated loop found: only one pass is merged')} style={{ marginLeft: '1em', color: primaryTextColor }}><FaSyncAlt style={{ verticalAlign: 'middle', marginRight: '.2em' }} />{t('Loop')}</span>
+                  )}
 
                   {allFilesMeta[path] ? (
                     problemsByFile[path] ? (
@@ -306,11 +351,21 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
           )}
 
           <div style={{ minHeight: '2.7em' }}>
-            {reencodeFiles != null ? (
+            {removeLoops && (
+              <div style={{ marginBottom: '.5em' }}>
+                {detectingLoops
+                  ? t('Detecting repeated loops: {{done}} of {{count}} files', { done: numLoopsChecked, count: paths.length })
+                  : t('Repeated loops found in {{num}} of {{count}} files', { num: numLoopsFound, count: paths.length })}
+              </div>
+            )}
+            {numLoopsFound > 0 && (
+              <Alert text={t('Only one pass of each loop will be merged. To cut exactly, all files will be re-encoded to match the first file. This is not lossless and takes longer. Only the first video and audio track of each file will be included.')} />
+            )}
+            {numLoopsFound === 0 && (reencodeFiles != null ? (
               <Alert text={t('The files don\'t match, so they will all be re-encoded to match the first file. This is not lossless and takes longer. Only the first video and audio track of each file will be included.')} />
             ) : checkCompatibility && (!matchingFilesMeta || Object.values(problemsByFile).length > 0) && (
               <Alert text={t('A mismatch was detected in at least one file. You may proceed, but the resulting file might not be playable.')} />
-            )}
+            ))}
             {!checkCompatibility && (
               <Alert text={t('File compatibility check is not enabled, so the merge operation might not produce a valid output. Enable "Check compatibility" below to check file compatibility before merging.')} />
             )}
@@ -346,6 +401,8 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
                   <Checkbox checked={reencodeOnMismatch} onCheckedChange={(checked) => setReencodeOnMismatch(checked === true)} label={`${t('Re-encode files that don\'t match?')} - ${t('If the files have different codecs or codec parameters (resolution, frame rate etc.), re-encode them all to match the first file instead of merging them losslessly. This is slower and not lossless. Files that match are always merged losslessly.')}`} />
 
+                  <Checkbox checked={removeLoops} onCheckedChange={(checked) => setRemoveLoops(checked === true)} label={`${t('Remove repeated loops?')} - ${t('For clips that play the same loop two or three times (e.g. saved from social media apps): merge only one pass of each loop. Clips up to {{seconds}} seconds are checked. Files with a loop are cut exactly, so all files are then re-encoded.', { seconds: maxLoopDetectDuration })}`} />
+
                   <Checkbox checked={preserveMetadataOnMerge} onCheckedChange={(checked) => setPreserveMetadataOnMerge(checked === true)} label={t('Preserve original metadata when merging? (slow)')} />
 
                   {fileFormat != null && isMov(fileFormat) && <Checkbox checked={preserveMovData} onCheckedChange={(checked) => setPreserveMovData(checked === true)} label={t('Preserve all MP4/MOV metadata?')} />}
@@ -371,7 +428,7 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
 
             <OutputFormatSelect disabled={fileFormat == null || detectedFileFormat == null} style={{ height: '2.1em', maxWidth: '20em' }} detectedFileFormat={detectedFileFormat} fileFormat={fileFormat} onOutputFormatUserChange={onOutputFormatUserChange} />
 
-            <DialogButton disabled={fileFormat == null || (reencodeOnMismatch && matchingFilesMeta == null)} onClick={onConcatClick} primary>
+            <DialogButton disabled={fileFormat == null || ((reencodeOnMismatch || removeLoops) && matchingFilesMeta == null) || detectingLoops} onClick={onConcatClick} primary>
               <AiOutlineMergeCells style={{ fontSize: '1.3em', verticalAlign: 'middle', marginRight: '.3em' }} />
               {t('Merge files')}
             </DialogButton>

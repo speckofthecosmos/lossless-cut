@@ -18,6 +18,7 @@ import { Theme } from '@radix-ui/themes';
 import useTimelineScroll from './hooks/useTimelineScroll';
 import useUserSettingsRoot from './hooks/useUserSettingsRoot';
 import useFfmpegOperations, { maybeMkDeepOutDir, OutputNotWritableError } from './hooks/useFfmpegOperations';
+import type { ReencodeConcatFile } from './hooks/useFfmpegOperations';
 import useKeyframes from './hooks/useKeyframes';
 import useWaveform from './hooks/useWaveform';
 import useKeyboard from './hooks/useKeyboard';
@@ -908,7 +909,7 @@ function App() {
     clearBatchFilesAfterConcat: boolean,
     generatedFileNames: GeneratedOutFileNames,
     /** If set, the files don't match, so they are re-encoded */
-    reencodeFiles: { path: string, ffprobeMeta: FileFfprobeMeta }[] | undefined,
+    reencodeFiles: ReencodeConcatFile[] | undefined,
   }) => {
     if (workingRef.current) return;
 
@@ -944,7 +945,8 @@ function App() {
       invariant(fileName != null);
       const outPath = getOutPath({ customOutDir, filePath: firstPath, fileName });
 
-      const chaptersFromSegments = segmentsToChapters
+      // chapters are made from the files' durations, which don't apply when only parts of files are merged
+      const chaptersFromSegments = segmentsToChapters && !reencodeFiles?.some((file) => file.keepRanges != null)
         ? await createChaptersFromSegments({ paths, defaultChapterNames: paths.map((path) => parsePath(path).name), useFileChapters: true })
         : undefined;
 

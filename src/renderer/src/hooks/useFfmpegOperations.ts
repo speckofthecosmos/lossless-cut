@@ -24,6 +24,14 @@ import { join, resolve, dirname, extname } from '../util/path';
 const { writeFile, mkdir, rm, access, constants: { W_OK } } = window.require('node:fs/promises');
 
 
+/** A file of a re-encoded merge */
+export interface ReencodeConcatFile {
+  path: string,
+  ffprobeMeta: FileFfprobeMeta,
+  /** Only merge these parts of the file (seconds), in this order (e.g. to leave out a repeated loop) */
+  keepRanges?: { start: number, end: number }[] | undefined,
+}
+
 export class OutputNotWritableError extends Error {
   constructor() {
     super();
@@ -260,7 +268,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
   // Used when merging files that don't match: each file is converted to an intermediate file with the same parameters
   // (see getConcatReencodeInputArgs), then they are merged as usual (video stream copy, audio encoded once).
   const reencodeConcatFiles = useCallback(async ({ files, outDir, outPath, onProgress, ...rest }: {
-    files: { path: string, ffprobeMeta: FileFfprobeMeta }[],
+    files: ReencodeConcatFile[],
     outDir: string,
     outPath: string,
     onProgress: (a: number) => void,
@@ -270,7 +278,10 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
 
     if (await shouldSkipExistingFile(outPath)) return { haveExcludedStreams: false };
 
-    const inputs = files.map((file) => getConcatInput(file));
+    const inputs = files.flatMap((file) => {
+      const input = getConcatInput(file);
+      return file.keepRanges != null ? file.keepRanges.map((trim) => ({ ...input, trim })) : [input];
+    });
 
     // choose the video encoder the same way as smart cut does: same codec as the (first) source, or the lossy mode encoder
     let videoEncoder: { codec: string, bitrate: number } | undefined;
