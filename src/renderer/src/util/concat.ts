@@ -43,7 +43,7 @@ export function getConcatProblems(files: (readonly [string, { ffprobeMeta: { str
         const val = stream[key];
         const referenceVal = referenceStream[key];
         if (val !== referenceVal) {
-          addProblem(path, { type: 'parameter_mismatch', index: stream.index, key, values: [String(val), referenceVal] });
+          addProblem(path, { type: 'parameter_mismatch', index: stream.index, key, values: [referenceVal, val] });
         }
       });
     });
