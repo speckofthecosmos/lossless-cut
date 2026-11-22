@@ -40,7 +40,7 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 ## Merging
 
 - Lossless merge/concatenation of files with identical codec parameters (for example from the same camera)
-- Checks that the files are compatible before merging
+- Checks that the files are compatible before merging (codec parameters, rotation and missing tracks)
 - Optionally create chapters from the merged files
 
 ## Tracks

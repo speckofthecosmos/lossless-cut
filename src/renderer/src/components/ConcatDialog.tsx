@@ -246,6 +246,14 @@ function ConcatDialog({ isShown, onHide, paths, mergedFileTemplate: storedMerged
                                       </>
                                     )}
 
+                                    {problem.type === 'missing' && (
+                                      <>
+                                        <Table.Cell />
+                                        <Table.Cell />
+                                        <Table.Cell style={{ color: dangerColor, fontWeight: 'bold' }}>{t('Missing')}</Table.Cell>
+                                      </>
+                                    )}
+
                                     {problem.type === 'parameter_mismatch' && (
                                       <>
                                         <Table.Cell style={{ marginRight: '1em' }}>{problem.key}</Table.Cell>

@@ -365,6 +365,9 @@ export interface FFprobeStream {
 
   /** The stream's tags */
   tags?: FFprobeStreamTags
+
+  /** Side data, e.g. the display matrix (with its "rotation" in degrees) of a rotated video */
+  side_data_list?: { side_data_type: string, rotation?: number }[]
 }
 
 /** The "tags" field on an FFprobe response chapter object */

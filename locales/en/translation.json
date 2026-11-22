@@ -503,6 +503,7 @@
   "Minimum change between two frames to be considered a new scene. A value between 0.3 and 0.5 is generally a sane choice.": "Minimum change between two frames to be considered a new scene. A value between 0.3 and 0.5 is generally a sane choice.",
   "Minimum numeric padded length": "Minimum numeric padded length",
   "Mismatches detected": "Mismatches detected",
+  "Missing": "Missing",
   "More settings": "More settings",
   "Mouse click and drag": "Mouse click and drag",
   "Mouse scroll/wheel up/down": "Mouse scroll/wheel up/down",

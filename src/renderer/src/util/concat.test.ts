@@ -1,6 +1,6 @@
 import { test, expect, describe } from 'vitest';
 
-import { getConcatProblems } from './concat';
+import { getConcatProblems, getStreamRotation } from './concat';
 import type { FFprobeStream } from '../../../common/ffprobe';
 
 
@@ -53,4 +53,32 @@ describe('getConcatProblems', () => {
       b: [{ type: 'extraneous', index: 1 }],
     });
   });
+
+  test('missing stream', () => {
+    expect(getConcatProblems([
+      file('a', [videoStream, audioStream]),
+      file('b', [videoStream]),
+    ])).toStrictEqual({
+      b: [{ type: 'missing', index: 1 }],
+    });
+  });
+
+  test('rotation mismatch', () => {
+    const rotated = (rotation: number) => ({ ...videoStream, side_data_list: [{ side_data_type: 'Display Matrix', rotation }] });
+    expect(getConcatProblems([
+      file('a', [videoStream]),
+      file('b', [rotated(90)]),
+      file('c', [rotated(0)]),
+      file('d', [rotated(-180)]),
+    ])).toStrictEqual({
+      b: [{ type: 'parameter_mismatch', index: 0, key: 'rotation', values: [0, 90] }],
+      d: [{ type: 'parameter_mismatch', index: 0, key: 'rotation', values: [0, 180] }],
+    });
+  });
+});
+
+test('getStreamRotation', () => {
+  expect(getStreamRotation({})).toBe(0);
+  expect(getStreamRotation({ side_data_list: [{ side_data_type: 'Display Matrix', rotation: -90 }] })).toBe(270);
+  expect(getStreamRotation({ side_data_list: [{ side_data_type: 'Other' }, { side_data_type: 'Display Matrix', rotation: 180 }] })).toBe(180);
 });
