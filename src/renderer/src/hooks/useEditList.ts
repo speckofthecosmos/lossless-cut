@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import i18n from 'i18next';
 import pMap from 'p-map';
 import { useDebounce } from 'use-debounce';
 
 import type { BatchFile } from '../types';
+import type { EditState } from '../engine/editModel';
+import { getPlaySpecs } from '../engine/editModel';
+import { readFileFfprobeMeta } from '../ffmpeg';
+import type { FileFfprobeMeta } from '../ffmpeg';
 import type { SetWorking } from './useLoading';
 import type { ConcatPiece } from './useFfmpegOperations';
 import type { FfconcatPart } from '../util/ffconcat';
@@ -20,9 +24,11 @@ const { tmpdir }: { tmpdir: () => string } = window.require('node:os');
 // The edit list: everything in the batch file list, top to bottom, is the output. It is played and exported as one file,
 // a group of all the items (see useBatchFileGroups), rewritten (and reopened) shortly after every change to the list.
 // What has to be re-encoded so that the items join is re-encoded once and reused when the list changes.
-export default function useEditList({ enabled, batchFiles, customOutDir, ensureWritableOutDir, getItemPieces, prepareConcatPieces, openListFile, closeListFile, workingRef, setWorking, setProgress, handleError }: {
+export default function useEditList({ enabled, batchFiles, editState, customOutDir, ensureWritableOutDir, getItemPieces, prepareConcatPieces, openListFile, closeListFile, workingRef, setWorking, setProgress, handleError }: {
   enabled: boolean,
   batchFiles: BatchFile[],
+  /** If set, the edit (items, pieces, photos, groups) is what plays, instead of the batch file list */
+  editState?: EditState | undefined,
   customOutDir: string | undefined,
   ensureWritableOutDir: (a: { inputPath?: string | undefined, outDir: string | undefined }) => Promise<string | undefined>,
   getItemPieces: (path: string) => Promise<ConcatPiece[]>,
@@ -40,7 +46,24 @@ export default function useEditList({ enabled, batchFiles, customOutDir, ensureW
   const cacheRef = useRef(new Map<string, string>());
   const cacheDirRef = useRef<string | undefined>(undefined);
   const listPathRef = useRef<string | undefined>(undefined);
-  const [debouncedBatchFiles] = useDebounce(batchFiles, 300);
+  const probeCacheRef = useRef(new Map<string, Promise<FileFfprobeMeta>>());
+  const probe = useCallback(async (path: string) => {
+    let promise = probeCacheRef.current.get(path);
+    if (promise == null) {
+      promise = readFileFfprobeMeta(path);
+      probeCacheRef.current.set(path, promise);
+    }
+    return promise;
+  }, []);
+  // what to put together: each entry is one item of the list (a batch file, or a clip/piece/photo of the edit) and its pieces
+  const source = useMemo(() => (editState != null
+    ? getPlaySpecs(editState.items).map((spec) => ({ key: spec.id, path: spec.path, getPieces: async (): Promise<ConcatPiece[]> => [{ path: spec.path, ffprobeMeta: await probe(spec.path), trim: spec.trim, still: spec.still, source: spec.source }] }))
+    : batchFiles.map(({ path }) => ({ key: path, path, getPieces: async () => getItemPieces(path) }))), [batchFiles, editState, getItemPieces, probe]);
+  const [debouncedSource] = useDebounce(source, 300);
+  const editStateRef = useRef(editState);
+  useEffect(() => {
+    editStateRef.current = editState;
+  }, [editState]);
 
   const removeListFiles = useCallback(async () => {
     const path = listPathRef.current;
@@ -56,7 +79,7 @@ export default function useEditList({ enabled, batchFiles, customOutDir, ensureW
   }, [customOutDir]);
 
   const buildingRef = useRef<Promise<void> | undefined>(undefined);
-  const build = useCallback(async (items: BatchFile[]) => {
+  const build = useCallback(async (items: { key: string, path: string, getPieces: () => Promise<ConcatPiece[]> }[]) => {
     if (items.length === 0) {
       closeListFile();
       await removeListFiles();
@@ -66,7 +89,7 @@ export default function useEditList({ enabled, batchFiles, customOutDir, ensureW
     while (workingRef.current) await new Promise((resolve) => { setTimeout(resolve, 300); }); // eslint-disable-line no-await-in-loop
     try {
       setWorking({ text: i18n.t('Putting the list together') });
-      const itemPieces = await pMap(items, async ({ path }) => getItemPieces(path), { concurrency: 4 });
+      const itemPieces = await pMap(items, async (item) => item.getPieces(), { concurrency: 4 });
       const pieces = itemPieces.flat();
 
       const firstSource = pieces[0]!.source?.path ?? pieces[0]!.path;
@@ -89,15 +112,15 @@ export default function useEditList({ enabled, batchFiles, customOutDir, ensureW
       const starts = new Map<string, number>();
       let t = 0;
       let entryIndex = 0;
-      items.forEach(({ path: itemPath }, i) => {
-        starts.set(itemPath, t);
+      items.forEach(({ key }, i) => {
+        starts.set(key, t);
         itemPieces[i]!.forEach(() => {
           t += getPartLength(entries[entryIndex]!);
           entryIndex += 1;
         });
       });
 
-      await writeFile(path, formatFfconcat({ parts: entries, items: items.map((item) => item.path), cacheDir: cacheDirRef.current, isList: true }));
+      await writeFile(path, formatFfconcat({ parts: entries, items: items.map((item) => item.path), cacheDir: cacheDirRef.current, isList: true, edit: editStateRef.current != null ? JSON.stringify(editStateRef.current) : undefined }));
       // the FFmpeg-assisted preview of the previous list has the wrong length
       const dummyPath = getSuffixedOutPath({ customOutDir, filePath: path, nameSuffix: `${html5ifiedPrefix}${html5dummySuffix}.mkv` });
       if (await mainApi.pathExists(dummyPath)) await unlinkWithRetry(dummyPath);
@@ -112,17 +135,17 @@ export default function useEditList({ enabled, batchFiles, customOutDir, ensureW
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [closeListFile, customOutDir, ensureWritableOutDir, getItemPieces, handleError, openListFile, prepareConcatPieces, removeListFiles, setProgress, setWorking, workingRef]);
+  }, [closeListFile, customOutDir, ensureWritableOutDir, handleError, openListFile, prepareConcatPieces, removeListFiles, setProgress, setWorking, workingRef]);
 
   // rebuild when the list changes, and only then (one build at a time; the last change wins)
   const buildRef = useRef(build);
   useEffect(() => {
     buildRef.current = build;
   }, [build]);
-  const pendingRef = useRef<BatchFile[] | undefined>(undefined);
+  const pendingRef = useRef<typeof source | undefined>(undefined);
   useEffect(() => {
     if (!enabled) return;
-    pendingRef.current = debouncedBatchFiles;
+    pendingRef.current = debouncedSource;
     if (buildingRef.current != null) return;
     buildingRef.current = (async () => {
       while (pendingRef.current != null) {
@@ -132,7 +155,7 @@ export default function useEditList({ enabled, batchFiles, customOutDir, ensureW
       }
       buildingRef.current = undefined;
     })();
-  }, [debouncedBatchFiles, enabled]);
+  }, [debouncedSource, enabled]);
 
   // when the app closes
   const removeListFilesRef = useRef(removeListFiles);

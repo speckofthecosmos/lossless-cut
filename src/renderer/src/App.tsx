@@ -23,6 +23,7 @@ import type { ReencodeConcatFile } from './hooks/useFfmpegOperations';
 import useBatchFileGroups, { describeGroup, readGroup } from './hooks/useBatchFileGroups';
 import useBatchAnalysis from './hooks/useBatchAnalysis';
 import useEditList from './hooks/useEditList';
+import useEditOperations from './hooks/useEditOperations';
 import type { FfconcatPart } from './util/ffconcat';
 import { getGroupSegments, getPartLength, getSegmentPieces, summarizeGroup } from './util/series';
 import useKeyframes from './hooks/useKeyframes';
@@ -2121,7 +2122,8 @@ function App() {
     resetState();
     clearSegments();
   }, [clearSegments, resetState]);
-  const { itemStarts: listItemStarts } = useEditList({ enabled: listMode, batchFiles, customOutDir, ensureWritableOutDir, getItemPieces, prepareConcatPieces, openListFile, closeListFile, workingRef, setWorking, setProgress, handleError });
+  const { editState, runEditOperation } = useEditOperations({ getAnalysis, detectedFps, showNotification });
+  const { itemStarts: listItemStarts } = useEditList({ enabled: listMode, batchFiles, editState, customOutDir, ensureWritableOutDir, getItemPieces, prepareConcatPieces, openListFile, closeListFile, workingRef, setWorking, setProgress, handleError });
   useEffect(() => {
     listItemStartsRef.current = listItemStarts;
   }, [listItemStarts]);
@@ -2528,6 +2530,13 @@ function App() {
         },
       ] as const,
       [
+        // the edit as data (engine/editModel), for the HTTP API and tests: { op: 'add' | 'cut' | 'group' | 'ungroup' | 'autojoin' | ..., ... }
+        'editList',
+        async (...argsRaw: unknown[]) => {
+          await runEditOperation(argsRaw[0]);
+        },
+      ] as const,
+      [
         'goToTimecodeDirect',
         async (...argsRaw: unknown[]) => {
           await goToTimecodeDirect(...goToTimecodeDirectArgsSchema.parse(argsRaw));
@@ -2587,7 +2596,7 @@ function App() {
       ipcActions.forEach(([key, action]) => ipcRenderer.off(key, action));
       ipcRenderer.off('apiAction', tryApiAction);
     };
-  }, [checkFileOpened, customOutDir, detectedFps, filePath, getFrameCount, getKeyboardAction, goToTimecodeDirect, handleError, importEdlFile, loadCutSegments, mainActions, promptDownloadMediaUrlWrapper, selectedSegments, toggleKeyboardShortcuts, tryExportEdlFile, userOpenFiles]);
+  }, [runEditOperation, checkFileOpened, customOutDir, detectedFps, filePath, getFrameCount, getKeyboardAction, goToTimecodeDirect, handleError, importEdlFile, loadCutSegments, mainActions, promptDownloadMediaUrlWrapper, selectedSegments, toggleKeyboardShortcuts, tryExportEdlFile, userOpenFiles]);
 
   const handleBatchFilesDrop = useCallback<DragEventHandler<HTMLDivElement>>(async (ev) => {
     ev.preventDefault();
