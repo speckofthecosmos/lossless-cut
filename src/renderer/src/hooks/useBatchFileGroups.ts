@@ -10,7 +10,7 @@ import type { SetWorking } from './useLoading';
 import type { ClipAnalysis } from './useBatchAnalysis';
 import type { ConcatPiece } from './useFfmpegOperations';
 import type { FfconcatPart } from '../util/ffconcat';
-import { formatFfconcat, isFfconcatList, parseFfconcat, parseFfconcatCacheDir, parseFfconcatItems } from '../util/ffconcat';
+import { formatFfconcat, isFfconcatList, isGroupCacheDirName, parseFfconcat, parseFfconcatCacheDir, parseFfconcatItems } from '../util/ffconcat';
 import { readFileFfprobeMeta } from '../ffmpeg';
 import type { FileFfprobeMeta } from '../ffmpeg';
 import { getSuffixedOutPath, unlinkWithRetry, html5ifiedPrefix, html5dummySuffix } from '../util';
@@ -146,7 +146,10 @@ export default function useBatchFileGroups({ batchFiles, setBatchFiles, selected
     await pMap([...new Set(madeFiles)].filter((path) => path != null), async (path) => {
       if (await mainApi.pathExists(path)) await unlinkWithRetry(path).catch((err: unknown) => console.warn('Failed to delete', path, err));
     }, { concurrency: 1 });
-    if (cacheDir != null) await rm(cacheDir, { recursive: true, force: true }).catch((err: unknown) => console.warn('Failed to delete', cacheDir, err));
+    // only a folder that LosslessCut made for this group (in its temporary folder, named after the group file), whatever the file says
+    if (cacheDir != null && dirname(cacheDir) === join(tmpdir(), 'LosslessCut') && isGroupCacheDirName(basename(cacheDir), basename(groupPath))) {
+      await rm(cacheDir, { recursive: true, force: true }).catch((err: unknown) => console.warn('Failed to delete', cacheDir, err));
+    }
   }, [customOutDir, filePath, getEdlFilePath]);
 
   const replaceItems = useCallback((oldPaths: string[], newPaths: string[]) => {

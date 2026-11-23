@@ -110,6 +110,15 @@ export function parseFfconcatEdit(text: string) {
 /** Whether the file is the batch file list as a whole */
 export const isFfconcatList = (text: string) => text.split(/\r?\n/).some((line) => tokenize(line)[0] === listKeyword);
 
+/**
+Whether a folder name is that of the folder LosslessCut makes for the re-encoded parts of this group file (`<group file name>-<time>`).
+The folder named in a group file is deleted with the group, so the file's word for it is not enough (the file may come from anywhere).
+*/
+export function isGroupCacheDirName(dirName: string, groupFileName: string) {
+  const prefix = `${groupFileName.replace(/\.ffconcat$/, '')}-`;
+  return dirName.startsWith(prefix) && /^\d+$/.test(dirName.slice(prefix.length));
+}
+
 /** The folder of a group's re-encoded parts, if it has one */
 export function parseFfconcatCacheDir(text: string) {
   for (const line of text.split(/\r?\n/)) {

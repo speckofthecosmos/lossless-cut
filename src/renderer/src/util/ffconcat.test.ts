@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import { formatFfconcat, formatFfconcatPart, parseFfconcat, parseFfconcatCacheDir, parseFfconcatEdit, parseFfconcatItems } from './ffconcat';
+import { formatFfconcat, formatFfconcatPart, isGroupCacheDirName, parseFfconcat, parseFfconcatCacheDir, parseFfconcatEdit, parseFfconcatItems } from './ffconcat';
 
 
 describe('parseFfconcat', () => {
@@ -98,4 +98,15 @@ describe('group part sources and cache folder', () => {
 test('the edit is saved in the list file', () => {
   const edit = JSON.stringify({ items: [{ kind: 'clip', id: 'i1', path: "/a/it's.mp4", duration: 2 }], nextId: 2 });
   expect(parseFfconcatEdit(formatFfconcat({ parts: [], items: [], isList: true, edit }))).toBe(edit);
+});
+
+test('a group\'s folder of re-encoded parts is named after the group file', () => {
+  expect(isGroupCacheDirName('clip-group-1795404336102', 'clip-group.ffconcat')).toBe(true);
+  expect(isGroupCacheDirName('clip-group-2-1795404336102', 'clip-group-2.ffconcat')).toBe(true);
+  // whatever an imported file says its folder is
+  expect(isGroupCacheDirName('Documents', 'clip-group.ffconcat')).toBe(false);
+  expect(isGroupCacheDirName('other-group-1795404336102', 'clip-group.ffconcat')).toBe(false);
+  expect(isGroupCacheDirName('clip-group-', 'clip-group.ffconcat')).toBe(false);
+  expect(isGroupCacheDirName('clip-group-12x', 'clip-group.ffconcat')).toBe(false);
+  expect(isGroupCacheDirName('..', '.ffconcat')).toBe(false);
 });
