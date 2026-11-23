@@ -22,8 +22,8 @@ export interface ConcatPiece {
   trim?: { start: number, end: number } | undefined,
   /** Stop reading the file here (seconds, concat demuxer outpoint): the file is already cut short like this */
   outpoint?: number | undefined,
-  /** Where the piece comes from originally (kept in the group file, for telling the user and for ungrouping) */
-  source?: { path: string, start: number, end: number, loopRemoved: boolean } | undefined,
+  /** Where the piece comes from originally (kept in the group file, for telling the user and for ungrouping); `how`: how a part of a group was made from it */
+  source?: { path: string, start: number, end: number, loopRemoved: boolean, how?: PartHow | undefined } | undefined,
   /** A picture held this many seconds (made into video) */
   still?: number | undefined,
 }
@@ -83,18 +83,22 @@ export function createAssembler({ runFfmpegWithProgress, getCodecParams, pathExi
     const plan = getConcatReencodePlan({ files: fileEntries, problems, referenceIndex, outFormat: 'mp4', lossyMode: false });
     const referenceFile = fileEntries[referenceIndex]![1];
 
+    // Files of a format that can't be joined with re-encoded files (plan.reencodeAll) are all re-encoded, but only if one has to be
+    // (a picture, a piece cut out of a file, a file that doesn't match)
+    const reencodeAll = plan.reencodeAll && pieces.some((piece) => piece.still != null || piece.trim != null || problems[piece.path] != null);
     const decisions = pieces.map((piece) => {
       if (piece.still != null) return { how: 'reencode-still' as const, outpoint: undefined };
       const isWhole = piece.trim == null;
-      const matches = !plan.reencodeAll && problems[piece.path] == null;
-      if (isWhole && (copyWhole || matches)) return { how: 'copy' as const, outpoint: piece.outpoint };
+      const matches = !reencodeAll && problems[piece.path] == null;
+      // (`copyWhole`: except a part that was copied as it is, when the others are re-encoded)
+      if (isWhole && ((copyWhole && !(reencodeAll && piece.source?.how === 'copy')) || matches)) return { how: 'copy' as const, outpoint: piece.outpoint };
       if (!isWhole && matches) {
         const endTrim = getLosslessEndTrim(piece.ffprobeMeta.streams, [piece.trim!]);
         if (endTrim != null && (piece.outpoint == null || endTrim <= piece.outpoint)) return { how: 'copy' as const, outpoint: endTrim };
       }
       let how: PartHow = 'reencode-cut';
       if (problems[piece.path] != null) how = 'reencode-mismatch';
-      else if (plan.reencodeAll && isWhole) how = 'reencode-all';
+      else if (reencodeAll && isWhole) how = 'reencode-all';
       return { how, outpoint: undefined };
     });
 
@@ -156,7 +160,7 @@ export function createAssembler({ runFfmpegWithProgress, getCodecParams, pathExi
         ...(piece.source != null && { source: { ...piece.source, how } }),
       };
     });
-    return { entries, target, plan };
+    return { entries, target, plan, reencodeAll };
   }
 
   // Exports pieces of the parts of a group (e.g. the segments of an opened series, in their order) as one file: the parts that are
@@ -175,7 +179,7 @@ export function createAssembler({ runFfmpegWithProgress, getCodecParams, pathExi
     const tmpDir = join(outDir, `llc-export-${Date.now()}`);
     try {
       const reencodeShare = pieces.some((piece) => piece.trim != null) ? 0.5 : 0;
-      const { entries, target, plan } = await prepareConcatPieces({ pieces, tmpDir, copyWhole: true, onProgress: (p) => onProgress(p * reencodeShare) });
+      const { entries, target, reencodeAll } = await prepareConcatPieces({ pieces, tmpDir, copyWhole: true, onProgress: (p) => onProgress(p * reencodeShare) });
       // the parts of a group that were all re-encoded have PCM audio (see getConcatReencodeInputArgs), which MP4/MOV players often don't play
       const outputTarget = target.audio != null && target.audio.codec.startsWith('pcm') && outFormat != null && ['mp4', 'mov', 'ipod'].includes(outFormat)
         ? { ...target, audio: { ...target.audio, codec: 'aac', bitrate: 192000 } } : target;
@@ -190,7 +194,7 @@ export function createAssembler({ runFfmpegWithProgress, getCodecParams, pathExi
         metadataFromPath: firstPiece.source?.path ?? firstPiece.path,
         includeAllStreams: false,
         streams: firstPiece.ffprobeMeta.streams,
-        mapStreamsArgs: getConcatReencodeOutputArgs(outputTarget, { resyncAudio: !plan.reencodeAll, outFormat }),
+        mapStreamsArgs: getConcatReencodeOutputArgs(outputTarget, { resyncAudio: !reencodeAll, outFormat }),
         onProgress: (p) => onProgress(reencodeShare + p * (1 - reencodeShare)),
       });
     } finally {
