@@ -105,9 +105,11 @@ export function createAssembler({ runFfmpegWithProgress, getCodecParams, pathExi
       const { videoCodec, videoBitrate } = await getCodecParams({ path: referenceFile.path, fileDuration: parseFfprobeDuration(referenceFile.ffprobeMeta.format.duration), streams: [videoStream] });
       videoEncoder = { codec: plan.reencodeAll ? videoCodec : 'libx264', bitrate: videoBitrate };
     }
+    // a file that is already cut short (outpoint, e.g. a part of a group without its repeated loop) is re-encoded only up to there
+    const getTrim = ({ trim, outpoint }: ConcatPiece) => (outpoint != null ? { start: trim?.start ?? 0, end: Math.min(trim?.end ?? Infinity, outpoint) } : trim);
     const inputs = pieces.map((piece) => (piece.still != null
       ? { ...getConcatInput(piece), kind: 'still' as const, duration: piece.still, trim: undefined }
-      : { ...getConcatInput(piece), trim: piece.trim }));
+      : { ...getConcatInput(piece), trim: getTrim(piece) }));
     const target = getConcatReencodeTarget({ inputs: [getConcatInput(referenceFile), ...inputs], videoEncoder });
 
     const getCacheKey = (i: number) => JSON.stringify({ path: inputs[i]!.path, trim: inputs[i]!.trim, still: pieces[i]!.still, target, matchReference: plan.reencodeAll ? undefined : plan.matchReference });
