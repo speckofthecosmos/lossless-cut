@@ -2,25 +2,17 @@ import type { CSSProperties, RefObject } from 'react';
 import { memo, useEffect, useRef } from 'react';
 
 import { createSequencePlayer } from './engine/sequencePlayer';
-import type { LoadPartStream, SequencePart, SequencePlayer } from './engine/sequencePlayer';
+import type { LoadPartStream, PartStream, SequencePart, SequencePlayer } from './engine/sequencePlayer';
+import { createStreamCache } from './engine/sequencePlan';
 
 const { ffmpeg: { readSequencePartStream } } = window.require('@electron/remote').require('./index.js');
 
-// a few recently used part streams, so that seeking back and forth doesn't remux them again
-const cache = new Map<string, ReturnType<LoadPartStream>>();
-const loadPartStream: LoadPartStream = async (part, track) => {
-  const key = JSON.stringify([part.path, part.outpoint, track]);
-  let promise = cache.get(key);
-  if (promise == null) {
-    promise = (async () => {
-      const stream: { data: Uint8Array, firstPts: number, mime: string } | undefined = await readSequencePartStream({ path: part.path, track, outpoint: part.outpoint });
-      return stream != null ? { ...stream, data: new Uint8Array(stream.data) } : undefined;
-    })();
-    cache.set(key, promise);
-    if (cache.size > 40) cache.delete(cache.keys().next().value!);
-  }
-  return promise;
-};
+// recently used part streams (each is a whole track of a part), so that seeking back and forth doesn't remux them again
+const getCached = createStreamCache<PartStream | undefined>({ maxEntries: 40, maxBytes: 500e6 });
+const loadPartStream: LoadPartStream = async (part, track) => getCached(JSON.stringify([part.path, part.outpoint, track]), async () => {
+  const stream: { data: Uint8Array, firstPts: number, mime: string } | undefined = await readSequencePartStream({ path: part.path, track, outpoint: part.outpoint });
+  return stream != null ? { ...stream, data: new Uint8Array(stream.data) } : undefined;
+});
 
 /**
 Plays a group of files (e.g. the whole list) at full quality, following the main player's clock (`masterVideoRef`, a silent stand-in file

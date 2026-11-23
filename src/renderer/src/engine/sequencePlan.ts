@@ -45,3 +45,35 @@ export function planBuffer(timing: SequenceTiming, { t, buffered, ahead = 30, be
   const toRemove = [...buffered].filter((i) => i !== current && !overlaps(i, t - keepBehind, t + keepAhead)).toSorted((a, b) => a - b);
   return { toAdd, toRemove };
 }
+
+/**
+Remembers loaded part streams by key (e.g. a part's track), so that seeking back and forth doesn't load them again: the newest ones,
+at most `maxEntries` of them and at most `maxBytes` of data in all (the oldest go first; the newest stays even if it alone is more).
+*/
+export function createStreamCache<T extends { data: { byteLength: number } } | undefined>({ maxEntries, maxBytes }: { maxEntries: number, maxBytes: number }) {
+  const entries = new Map<string, { promise: Promise<T>, bytes: number }>();
+  const trim = () => {
+    let bytes = 0;
+    entries.forEach((entry) => { bytes += entry.bytes; });
+    for (const [key, entry] of entries) {
+      if (entries.size <= 1 || (entries.size <= maxEntries && bytes <= maxBytes)) break;
+      entries.delete(key);
+      bytes -= entry.bytes;
+    }
+  };
+  return async (key: string, load: () => Promise<T>) => {
+    const cached = entries.get(key);
+    if (cached != null) return cached.promise;
+    const entry = { promise: load(), bytes: 0 };
+    entries.set(key, entry);
+    trim();
+    // (a failed load is the caller's to handle)
+    (async () => {
+      const value = await entry.promise;
+      if (entries.get(key) !== entry) return;
+      entry.bytes = value?.data.byteLength ?? 0;
+      trim();
+    })().catch(() => undefined);
+    return entry.promise;
+  };
+}
