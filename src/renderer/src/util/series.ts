@@ -88,6 +88,21 @@ export function summarizeGroup(parts: FfconcatPart[]) {
   };
 }
 
+/**
+When the list (all items played back to back) changes, moves segments on it (seconds) with the item each one starts in, from where the
+items started `before` to where they start `after` (by item); a segment of an item that is no longer there is left out.
+*/
+export function moveSegmentsWithItems<T extends { start: number, end?: number | undefined }>(segments: T[], before: Map<string, number>, after: Map<string, number>) {
+  const itemsBefore = [...before].toSorted((a, b) => a[1] - b[1]);
+  return segments.flatMap((segment) => {
+    const [item, start] = itemsBefore.findLast(([, itemStart]) => itemStart <= segment.start) ?? [];
+    const newStart = item != null ? after.get(item) : undefined;
+    if (start == null || newStart == null) return [];
+    const shift = newStart - start;
+    return [{ ...segment, start: segment.start + shift, ...(segment.end != null && { end: segment.end + shift }) }];
+  });
+}
+
 /** A short description of why a file doesn't match the others, e.g. "width 1280 instead of 320, a track is missing" */
 export function describeConcatProblems(problems: ConcatProblem[]) {
   const words = problems.map((problem) => {

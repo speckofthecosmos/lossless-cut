@@ -25,7 +25,7 @@ import useBatchAnalysis from './hooks/useBatchAnalysis';
 import useEditList from './hooks/useEditList';
 import useEditOperations from './hooks/useEditOperations';
 import type { FfconcatPart } from './util/ffconcat';
-import { getGroupSegments, getPartLength, getSegmentPieces, summarizeGroup } from './util/series';
+import { getGroupSegments, getPartLength, getSegmentPieces, moveSegmentsWithItems, summarizeGroup } from './util/series';
 import useKeyframes from './hooks/useKeyframes';
 import useWaveform from './hooks/useWaveform';
 import useKeyboard from './hooks/useKeyboard';
@@ -2118,12 +2118,15 @@ function App() {
     groupActionsRef.current = { openAsSeries, removeGroupFiles };
   }, [openAsSeries, removeGroupFiles]);
 
-  const openListFile = useCallback(async (path: string) => {
+  const openListFile = useCallback(async (path: string, itemStarts: { before: Map<string, number>, after: Map<string, number> }) => {
     const time = getRelevantTime();
+    // the list is opened again after every change to it: the cuts made on it stay, with their items
+    const keptSegments = path === filePath && !isInitialSegment(cutSegments) ? moveSegmentsWithItems(cutSegments, itemStarts.before, itemStarts.after) : [];
     await loadMedia({ filePath: path });
+    if (keptSegments.length > 0) loadCutSegments({ segments: keptSegments, append: false });
     // stay where we were in the list
     if (filePath != null && time > 0) seekAbs(time);
-  }, [filePath, getRelevantTime, loadMedia, seekAbs]);
+  }, [cutSegments, filePath, getRelevantTime, loadCutSegments, loadMedia, seekAbs]);
   const closeListFile = useCallback(() => {
     resetState();
     clearSegments();

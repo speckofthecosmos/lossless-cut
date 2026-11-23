@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import { describeConcatProblems, getGroupSegments, getPartStarts, getSegmentPieces, summarizeGroup } from './series';
+import { describeConcatProblems, getGroupSegments, getPartStarts, getSegmentPieces, moveSegmentsWithItems, summarizeGroup } from './series';
 import type { FfconcatPart } from './ffconcat';
 
 const parts: FfconcatPart[] = [
@@ -51,4 +51,18 @@ describe('group parts', () => {
       { type: 'missing', index: 2 },
     ])).toBe('width 1280 instead of 320, a track is missing');
   });
+});
+
+test('moveSegmentsWithItems: cuts on the list stay with their items when the list changes', () => {
+  // items a (0-3 s), b (3-6 s)
+  const before = new Map([['a', 0], ['b', 3]]);
+  const segments = [{ start: 1, end: 2, name: 'in a' }, { start: 3.5, end: 4, name: 'in b' }, { start: 5 }];
+  // c added at the end: nothing moves
+  expect(moveSegmentsWithItems(segments, before, new Map([['a', 0], ['b', 3], ['c', 6]]))).toStrictEqual(segments);
+  // c (2 s) added first: everything 2 s later
+  expect(moveSegmentsWithItems(segments, before, new Map([['c', 0], ['a', 2], ['b', 5]]))).toStrictEqual([{ start: 3, end: 4, name: 'in a' }, { start: 5.5, end: 6, name: 'in b' }, { start: 7 }]);
+  // swapped
+  expect(moveSegmentsWithItems(segments, before, new Map([['b', 0], ['a', 3]]))).toStrictEqual([{ start: 4, end: 5, name: 'in a' }, { start: 0.5, end: 1, name: 'in b' }, { start: 2 }]);
+  // a removed: its cut goes with it
+  expect(moveSegmentsWithItems(segments, before, new Map([['b', 0]]))).toStrictEqual([{ start: 0.5, end: 1, name: 'in b' }, { start: 2 }]);
 });

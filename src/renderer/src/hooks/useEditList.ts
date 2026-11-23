@@ -33,7 +33,8 @@ export default function useEditList({ enabled, batchFiles, editState, customOutD
   ensureWritableOutDir: (a: { inputPath?: string | undefined, outDir: string | undefined }) => Promise<string | undefined>,
   getItemPieces: (path: string) => Promise<ConcatPiece[]>,
   prepareConcatPieces: (a: { pieces: ConcatPiece[], tmpDir: string, copyWhole: boolean, onProgress: (p: number) => void, cache?: Map<string, string> | undefined }) => Promise<{ entries: FfconcatPart[] }>,
-  openListFile: (path: string) => Promise<void>,
+  /** Opens the list file; `itemStarts`: where each item started in the list opened before (if this list) and where it starts now */
+  openListFile: (path: string, itemStarts: { before: Map<string, number>, after: Map<string, number> }) => Promise<void>,
   closeListFile: () => void,
   workingRef: RefObject<boolean>,
   setWorking: SetWorking,
@@ -43,6 +44,7 @@ export default function useEditList({ enabled, batchFiles, editState, customOutD
   const [listPath, setListPath] = useState<string>();
   // where each item starts in the output (seconds), for seeking to it
   const [itemStarts, setItemStarts] = useState<Map<string, number>>(new Map());
+  const itemStartsRef = useRef(new Map<string, number>());
   const cacheRef = useRef(new Map<string, string>());
   const cacheDirRef = useRef<string | undefined>(undefined);
   const listPathRef = useRef<string | undefined>(undefined);
@@ -55,9 +57,10 @@ export default function useEditList({ enabled, batchFiles, editState, customOutD
     }
     return promise;
   }, []);
-  // what to put together: each entry is one item of the list (a batch file, or a clip/piece/photo of the edit) and its pieces
+  // what to put together: each entry is one item of the list (a batch file, or a clip/piece/photo of the edit) and its pieces.
+  // (an edit's ids start again after it is cleared, so its keys also name the file)
   const source = useMemo(() => (editState != null
-    ? getPlaySpecs(editState.items).map((spec) => ({ key: spec.id, path: spec.path, getPieces: async (): Promise<ConcatPiece[]> => [{ path: spec.path, ffprobeMeta: await probe(spec.path), trim: spec.trim, still: spec.still, source: spec.source }] }))
+    ? getPlaySpecs(editState.items).map((spec) => ({ key: `${spec.id} ${spec.path}`, path: spec.path, getPieces: async (): Promise<ConcatPiece[]> => [{ path: spec.path, ffprobeMeta: await probe(spec.path), trim: spec.trim, still: spec.still, source: spec.source }] }))
     : batchFiles.map(({ path }) => ({ key: path, path, getPieces: async () => getItemPieces(path) }))), [batchFiles, editState, getItemPieces, probe]);
   const [debouncedSource] = useDebounce(source, 300);
   const editStateRef = useRef(editState);
@@ -68,6 +71,7 @@ export default function useEditList({ enabled, batchFiles, editState, customOutD
   const removeListFiles = useCallback(async () => {
     const path = listPathRef.current;
     listPathRef.current = undefined;
+    itemStartsRef.current = new Map();
     setListPath(undefined);
     cacheRef.current.clear();
     if (path != null) {
@@ -77,6 +81,12 @@ export default function useEditList({ enabled, batchFiles, editState, customOutD
     if (cacheDirRef.current != null) await rm(cacheDirRef.current, { recursive: true, force: true }).catch(console.warn);
     cacheDirRef.current = undefined;
   }, [customOutDir]);
+
+  // (the latest one when the list is ready: it keeps the cuts made on the list, also those made while it was being put together)
+  const openListFileRef = useRef(openListFile);
+  useEffect(() => {
+    openListFileRef.current = openListFile;
+  }, [openListFile]);
 
   const buildingRef = useRef<Promise<void> | undefined>(undefined);
   const build = useCallback(async (items: { key: string, path: string, getPieces: () => Promise<ConcatPiece[]> }[]) => {
@@ -128,14 +138,16 @@ export default function useEditList({ enabled, batchFiles, editState, customOutD
       setListPath(path);
       setWorking(undefined);
       setProgress(undefined);
-      await openListFile(path);
+      const before = itemStartsRef.current;
+      itemStartsRef.current = starts;
+      await openListFileRef.current(path, { before, after: starts });
     } catch (err) {
       handleError({ title: i18n.t('Failed to put the list together'), err });
     } finally {
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [closeListFile, customOutDir, ensureWritableOutDir, handleError, openListFile, prepareConcatPieces, removeListFiles, setProgress, setWorking, workingRef]);
+  }, [closeListFile, customOutDir, ensureWritableOutDir, handleError, prepareConcatPieces, removeListFiles, setProgress, setWorking, workingRef]);
 
   // rebuild when the list changes, and only then (one build at a time; the last change wins)
   const buildRef = useRef(build);
