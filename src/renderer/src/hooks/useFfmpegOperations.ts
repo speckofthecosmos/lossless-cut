@@ -144,7 +144,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
 
   const getOutputPlaybackRateArgs = useCallback(() => (outputPlaybackRate !== 1 ? ['-itsscale', String(1 / outputPlaybackRate)] : []), [outputPlaybackRate]);
 
-  const concatFiles = useCallback(async ({ paths, outDir, outPath, metadataFromPath, includeAllStreams, streams, outFormat, ffmpegExperimental, onProgress = () => undefined, preserveMovData, movFastStart, chapters, preserveMetadataOnMerge, videoTimebase, mapStreamsArgs: customMapStreamsArgs, outpoints }: {
+  const concatFiles = useCallback(async ({ paths, outDir, outPath, metadataFromPath, includeAllStreams, streams, outFormat, ffmpegExperimental, onProgress = () => undefined, preserveMovData, movFastStart, chapters, preserveMetadataOnMerge, videoTimebase, mapStreamsArgs: customMapStreamsArgs, outpoints, rotation }: {
     paths: string[],
     outDir: string | undefined,
     outPath: string,
@@ -163,6 +163,8 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     mapStreamsArgs?: string[] | undefined,
     /** Per path: stop reading the file here (seconds, concat demuxer `outpoint`) */
     outpoints?: (number | undefined)[] | undefined,
+    /** Display rotation to set on the video (degrees, like losslessCutSingle) */
+    rotation?: number | undefined,
   }) => {
     if (await shouldSkipExistingFile(outPath)) return { haveExcludedStreams: false };
 
@@ -193,6 +195,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
 
       // concat list - always first
       addInput([
+        ...(rotation !== undefined ? ['-display_rotation:v:0', String(360 - rotation)] : []),
         // https://blog.yo1.dog/fix-for-ffmpeg-protocol-not-on-whitelist-error-for-urls/
         '-f', 'concat', '-safe', '0', '-protocol_whitelist', 'file,pipe,fd',
         '-i', '-',

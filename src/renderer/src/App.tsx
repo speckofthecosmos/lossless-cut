@@ -1152,7 +1152,13 @@ function App() {
           const part = groupParts[partIndex]!;
           return { path: part.path, ffprobeMeta: await readFileFfprobeMeta(part.path), ...(!whole && { trim: { start, end } }), outpoint: part.outpoint, source: part.source };
         }, { concurrency: 2 });
-        await exportGroupPieces({ pieces, outPath, outFormat: fileFormat, chapters, onProgress: setProgress, ffmpegExperimental, preserveMovData, movFastStart, preserveMetadataOnMerge });
+        // the tracks chosen for export (a group has one video and one audio track) and the rotation
+        const selectedStreamIds = new Set(copyFileStreams.find((file) => file.path === filePath)?.streamIds);
+        const [groupVideo] = getRealVideoStreams(mainStreams);
+        const [groupAudio] = getAudioStreams(mainStreams);
+        const tracks = { video: groupVideo != null && selectedStreamIds.has(groupVideo.index), audio: groupAudio != null && selectedStreamIds.has(groupAudio.index) };
+        if (!tracks.video && !tracks.audio) throw new UserFacingError(i18n.t('No tracks selected for export'));
+        await exportGroupPieces({ pieces, outPath, outFormat: fileFormat, chapters, onProgress: setProgress, tracks, rotation: isRotationSet ? effectiveRotation : undefined, ffmpegExperimental, preserveMovData, movFastStart, preserveMetadataOnMerge });
       } : undefined;
 
       let outFiles: { path: string, created: boolean }[] = [];

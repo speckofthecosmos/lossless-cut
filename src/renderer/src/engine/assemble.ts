@@ -56,6 +56,8 @@ export interface AssemblerDeps {
     includeAllStreams: boolean,
     streams: FFprobeStream[],
     mapStreamsArgs: string[],
+    /** Display rotation to set on the video (degrees), if any */
+    rotation?: number | undefined,
     onProgress: (p: number) => void,
   } & MergeOptions) => Promise<unknown>,
   shouldSkipExistingFile: (path: string) => Promise<boolean>,
@@ -164,13 +166,16 @@ export function createAssembler({ runFfmpegWithProgress, getCodecParams, pathExi
   }
 
   // Exports pieces of the parts of a group (e.g. the segments of an opened series, in their order) as one file: the parts that are
-  // used whole are stream copied, pieces cut out of a part are re-encoded exactly (or end-trimmed losslessly), and the audio is encoded once
-  async function exportGroupPieces({ pieces, outPath, outFormat, chapters, onProgress, ...rest }: {
+  // used whole are stream copied, pieces cut out of a part are re-encoded exactly (or end-trimmed losslessly), and the audio is encoded once.
+  // `tracks`: whether to keep the video and the audio (a group has one of each); `rotation`: display rotation to set (degrees)
+  async function exportGroupPieces({ pieces, outPath, outFormat, chapters, onProgress, tracks, rotation, ...rest }: {
     pieces: ConcatPiece[],
     outPath: string,
     outFormat: string | undefined,
     chapters: { start: number, end: number, name?: string | undefined }[] | undefined,
     onProgress: (a: number) => void,
+    tracks: { video: boolean, audio: boolean },
+    rotation: number | undefined,
   } & MergeOptions) {
     const [firstPiece] = pieces;
     invariant(firstPiece != null);
@@ -181,8 +186,9 @@ export function createAssembler({ runFfmpegWithProgress, getCodecParams, pathExi
       const reencodeShare = pieces.some((piece) => piece.trim != null) ? 0.5 : 0;
       const { entries, target, reencodeAll } = await prepareConcatPieces({ pieces, tmpDir, copyWhole: true, onProgress: (p) => onProgress(p * reencodeShare) });
       // the parts of a group that were all re-encoded have PCM audio (see getConcatReencodeInputArgs), which MP4/MOV players often don't play
-      const outputTarget = target.audio != null && target.audio.codec.startsWith('pcm') && outFormat != null && ['mp4', 'mov', 'ipod'].includes(outFormat)
-        ? { ...target, audio: { ...target.audio, codec: 'aac', bitrate: 192000 } } : target;
+      const audio = target.audio != null && target.audio.codec.startsWith('pcm') && outFormat != null && ['mp4', 'mov', 'ipod'].includes(outFormat)
+        ? { ...target.audio, codec: 'aac', bitrate: 192000 } : target.audio;
+      const outputTarget = { video: tracks.video ? target.video : undefined, audio: tracks.audio ? audio : undefined };
       await concatFiles({
         ...rest,
         paths: entries.map((entry) => entry.path),
@@ -195,6 +201,7 @@ export function createAssembler({ runFfmpegWithProgress, getCodecParams, pathExi
         includeAllStreams: false,
         streams: firstPiece.ffprobeMeta.streams,
         mapStreamsArgs: getConcatReencodeOutputArgs(outputTarget, { resyncAudio: !reencodeAll, outFormat }),
+        rotation,
         onProgress: (p) => onProgress(reencodeShare + p * (1 - reencodeShare)),
       });
     } finally {
