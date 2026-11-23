@@ -76,6 +76,26 @@ describe('getConcatProblems', () => {
       d: [{ type: 'parameter_mismatch', index: 0, key: 'rotation', values: [0, 180] }],
     });
   });
+
+  test('sample aspect ratio mismatch (unknown counts as square)', () => {
+    expect(getConcatProblems([
+      file('a', [videoStream]),
+      file('b', [{ ...videoStream, sample_aspect_ratio: '1:1' }]),
+      file('c', [{ ...videoStream, sample_aspect_ratio: '4:3' }]),
+      file('d', [{ ...videoStream, sample_aspect_ratio: '0:1' }]),
+    ])).toStrictEqual({
+      c: [{ type: 'parameter_mismatch', index: 0, key: 'sample_aspect_ratio', values: ['1:1', '4:3'] }],
+    });
+  });
+
+  test('sample aspect ratio is part of the format', () => {
+    // two anamorphic clips and one square-pixel clip: the anamorphic ones are the reference
+    expect(getListReferenceIndex([
+      ['a', { ffprobeMeta: { streams: [videoStream], format: {} } }] as const,
+      ['b', { ffprobeMeta: { streams: [{ ...videoStream, sample_aspect_ratio: '4:3' }], format: {} } }] as const,
+      ['c', { ffprobeMeta: { streams: [{ ...videoStream, sample_aspect_ratio: '4:3' }], format: {} } }] as const,
+    ])).toBe(1);
+  });
 });
 
 test('getStreamRotation', () => {

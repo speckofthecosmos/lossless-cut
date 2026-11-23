@@ -31,6 +31,9 @@ function parseRate(rate: string | undefined) {
   return Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
+/** Sample (pixel) aspect ratio, e.g. 4/3 for anamorphic video; 1 (square) when unknown */
+const getSampleAspectRatio = (stream: Pick<FFprobeStream, 'sample_aspect_ratio'>) => parseRate(stream.sample_aspect_ratio?.replace(':', '/')) ?? 1;
+
 function parseIntOrUndefined(str: string | undefined) {
   if (str == null) return undefined;
   const num = parseInt(str, 10);
@@ -53,6 +56,7 @@ const getStreamsSignature = (streams: FFprobeStream[]) => JSON.stringify(streams
   stream.codec_type,
   ...concatParameterKeys.map((key) => stream[key]),
   stream.codec_type === 'video' ? getStreamRotation(stream) : undefined,
+  stream.codec_type === 'video' ? getSampleAspectRatio(stream) : undefined,
   hasHiddenFrames(stream),
 ]));
 
@@ -134,6 +138,10 @@ export function getConcatProblems(files: (readonly [string, { ffprobeMeta: { str
       // a rotation (display matrix) is not applied per file when merging, so a rotated file would play sideways
       if (stream.codec_type === 'video' && getStreamRotation(stream) !== getStreamRotation(referenceStream)) {
         addProblem(path, { type: 'parameter_mismatch', index: stream.index, key: 'rotation', values: [getStreamRotation(referenceStream), getStreamRotation(stream)] });
+      }
+      // nor is the pixel shape: the merged file shows every file with the first file's
+      if (stream.codec_type === 'video' && getSampleAspectRatio(stream) !== getSampleAspectRatio(referenceStream)) {
+        addProblem(path, { type: 'parameter_mismatch', index: stream.index, key: 'sample_aspect_ratio', values: [referenceStream.sample_aspect_ratio ?? '1:1', stream.sample_aspect_ratio ?? '1:1'] });
       }
     });
     // a file that lacks a track of the first file (e.g. no audio) leaves a gap in that track, so the tracks go out of sync
